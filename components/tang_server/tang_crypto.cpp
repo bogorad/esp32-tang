@@ -19,7 +19,6 @@
 #if MBEDTLS_VERSION_NUMBER >= 0x04000000
 #include <mbedtls/private/bignum.h>
 #include <mbedtls/private/ecp.h>
-#include <mbedtls/private/gcm.h>
 #include <psa/crypto.h>
 #else
 #include <mbedtls/ecdsa.h>
@@ -33,7 +32,7 @@
 
 // mbedTLS 4.x uses PSA for random bytes, hashes, HMAC, AES-GCM, and P-256
 // key generation, export, ECDH and signing. Tang /rec still needs the full
-// ECP point. The legacy GCM helpers cover tag lengths that PSA disallows.
+// ECP point.
 // mbedTLS 2.x (for example LibreTiny on rtl87xx) differs from 3.x:
 //  - mbedtls_sha1/sha256_{starts,update,finish} return void in 2.x. Since 2.7
 //    the int-returning variants are named *_ret. Before 2.7 only void exists.
@@ -80,7 +79,11 @@ int sha1_digest(const uint8_t *data, size_t len, uint8_t *digest) {
 }
 
 constexpr auto kP256KeyType = PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1);
+#if defined(PSA_WANT_ALG_DETERMINISTIC_ECDSA)
+constexpr auto kEs256Alg = PSA_ALG_DETERMINISTIC_ECDSA(PSA_ALG_SHA_256);
+#else
 constexpr auto kEs256Alg = PSA_ALG_ECDSA(PSA_ALG_SHA_256);
+#endif
 constexpr auto kHmacSha256Alg = PSA_ALG_HMAC(PSA_ALG_SHA_256);
 constexpr uint8_t kUncompressedPoint = 0x04;
 
@@ -144,7 +147,7 @@ bool psa_gcm_tag_length_supported(size_t tag_len) {
 bool psa_gcm_encrypt(uint8_t *ciphertext, const uint8_t *plaintext,
                      size_t len, const uint8_t *key_data, const uint8_t *iv,
                      size_t iv_len, uint8_t *tag, size_t tag_len) {
-  if (len > SIZE_MAX - tag_len) {
+  if (!psa_gcm_tag_length_supported(tag_len) || len > SIZE_MAX - tag_len) {
     return false;
   }
   const auto alg = PSA_ALG_AEAD_WITH_SHORTENED_TAG(PSA_ALG_GCM, tag_len);
@@ -172,7 +175,7 @@ bool psa_gcm_decrypt(uint8_t *plaintext, const uint8_t *ciphertext,
                      size_t len, const uint8_t *key_data, size_t key_len,
                      const uint8_t *iv, size_t iv_len, const uint8_t *tag,
                      size_t tag_len, const uint8_t *aad, size_t aad_len) {
-  if (len > SIZE_MAX - tag_len) {
+  if (!psa_gcm_tag_length_supported(tag_len) || len > SIZE_MAX - tag_len) {
     return false;
   }
   const auto alg = PSA_ALG_AEAD_WITH_SHORTENED_TAG(PSA_ALG_GCM, tag_len);
@@ -935,12 +938,9 @@ bool jwe_gcm_decrypt(uint8_t *plaintext, const uint8_t *ciphertext,
   }
 
 #if MBEDTLS_VERSION_NUMBER >= 0x04000000
-  if (psa_gcm_tag_length_supported(tag_len)) {
-    return psa_gcm_decrypt(plaintext, ciphertext, ciphertext_len, cek, cek_len,
-                           iv, iv_len, tag, tag_len, aad, aad_len);
-  }
-#endif
-
+  return psa_gcm_decrypt(plaintext, ciphertext, ciphertext_len, cek, cek_len,
+                         iv, iv_len, tag, tag_len, aad, aad_len);
+#else
   mbedtls_gcm_context gcm_ctx;
   mbedtls_gcm_init(&gcm_ctx);
 
@@ -953,6 +953,7 @@ bool jwe_gcm_decrypt(uint8_t *plaintext, const uint8_t *ciphertext,
 
   mbedtls_gcm_free(&gcm_ctx);
   return ret == 0;
+#endif
 }
 
 bool hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data,
@@ -1201,14 +1202,9 @@ bool encrypt_local_data_gcm(uint8_t *ciphertext, const uint8_t *plaintext,
   }
 
 #if MBEDTLS_VERSION_NUMBER >= 0x04000000
-  if (psa_gcm_tag_length_supported(tag_len)) {
-    const bool ok = psa_gcm_encrypt(ciphertext, plaintext, data_len, key, iv,
-                                     iv_len, tag, tag_len);
-    secure_zero(key, sizeof(key));
-    return ok;
-  }
-#endif
-
+  const bool ok = psa_gcm_encrypt(ciphertext, plaintext, data_len, key, iv,
+                                  iv_len, tag, tag_len);
+#else
   mbedtls_gcm_context gcm_ctx;
   mbedtls_gcm_init(&gcm_ctx);
 
@@ -1221,8 +1217,10 @@ bool encrypt_local_data_gcm(uint8_t *ciphertext, const uint8_t *plaintext,
   }
 
   mbedtls_gcm_free(&gcm_ctx);
+  const bool ok = ret == 0;
+#endif
   secure_zero(key, sizeof(key));
-  return ret == 0;
+  return ok;
 }
 
 bool decrypt_local_data_gcm(uint8_t *plaintext, const uint8_t *ciphertext,

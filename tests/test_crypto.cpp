@@ -71,7 +71,11 @@ TEST(hmac_sha256_empty_and_long_keys) {
            std::string("60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"));
 }
 
-TEST(gcm_preserves_tag_lengths) {
+TEST(gcm_tag_lengths) {
+  const auto supports_tag = [](size_t len) {
+    return MBEDTLS_VERSION_NUMBER < 0x04000000 || len == 4 || len == 8 ||
+           len >= 12;
+  };
   const uint8_t key[tang::kAes128KeySize] = {};
   const uint8_t iv[tang::kGcmIvSize] = {};
   const uint8_t zeros[16] = {};
@@ -79,9 +83,13 @@ TEST(gcm_preserves_tag_lengths) {
   auto tag = tt::hex_decode("ab6e47d42cec13bdf53a67b21257bddf");
   uint8_t plaintext[sizeof(zeros)];
   for (size_t len = 4; len <= tag.size(); ++len) {
-    REQUIRE(tang::jwe_gcm_decrypt(plaintext, ciphertext.data(),
-                                  ciphertext.size(), key, sizeof(key), iv,
-                                  sizeof(iv), tag.data(), len, nullptr, 0));
+    const bool ok = tang::jwe_gcm_decrypt(
+        plaintext, ciphertext.data(), ciphertext.size(), key, sizeof(key), iv,
+        sizeof(iv), tag.data(), len, nullptr, 0);
+    REQUIRE(ok == supports_tag(len));
+    if (!ok) {
+      continue;
+    }
     CHECK(std::memcmp(plaintext, zeros, sizeof(zeros)) == 0);
     tag[len - 1] ^= 1;
     CHECK(!tang::jwe_gcm_decrypt(plaintext, ciphertext.data(),
@@ -98,9 +106,12 @@ TEST(gcm_preserves_tag_lengths) {
                                       iv, sizeof(iv), full_tag, sizeof(full_tag)));
   for (size_t len = 4; len <= sizeof(full_tag); ++len) {
     uint8_t local_tag[tang::kGcmTagSize];
-    REQUIRE(tang::encrypt_local_data_gcm(local_ciphertext, zeros, sizeof(zeros),
-                                        "password", 8, salt, sizeof(salt), 2,
-                                        iv, sizeof(iv), local_tag, len));
-    CHECK(std::memcmp(local_tag, full_tag, len) == 0);
+    const bool ok = tang::encrypt_local_data_gcm(
+        local_ciphertext, zeros, sizeof(zeros), "password", 8, salt,
+        sizeof(salt), 2, iv, sizeof(iv), local_tag, len);
+    REQUIRE(ok == supports_tag(len));
+    if (ok) {
+      CHECK(std::memcmp(local_tag, full_tag, len) == 0);
+    }
   }
 }
