@@ -7,7 +7,13 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(MbedTLS 3 REQUIRED)
+find_package(TF-PSA-Crypto CONFIG QUIET HINTS ${CMAKE_PREFIX_PATH} NO_DEFAULT_PATH)
+if(TF-PSA-Crypto_FOUND)
+  set(TANG_CRYPTO_LIBRARY TF-PSA-Crypto::tfpsacrypto)
+else()
+  find_package(MbedTLS 3 REQUIRED)
+  set(TANG_CRYPTO_LIBRARY MbedTLS::mbedcrypto)
+endif()
 find_package(Threads REQUIRED)
 
 set(TANG_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../components/tang_server)
@@ -19,7 +25,7 @@ add_library(tang_core STATIC
   ${TANG_DIR}/tang_body_buffer.cpp)
 target_include_directories(tang_core PUBLIC ${TANG_DIR})
 target_compile_options(tang_core PRIVATE -Wall -Wextra)
-target_link_libraries(tang_core PUBLIC MbedTLS::mbedcrypto Threads::Threads)
+target_link_libraries(tang_core PUBLIC ${TANG_CRYPTO_LIBRARY} Threads::Threads)
 
 add_executable(tang_tests
   test_main.cpp

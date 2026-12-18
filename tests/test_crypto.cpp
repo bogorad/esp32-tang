@@ -53,3 +53,54 @@ TEST(thumbprints_match_jose) {
     CHECK_EQ(our_thumbprint(pub, tang::ThumbprintHash::kSha1), s1);
   }
 }
+
+TEST(hmac_sha256_empty_and_long_keys) {
+  uint8_t mac[tang::kSha256DigestSize];
+  REQUIRE(tang::hmac_sha256(nullptr, 0, nullptr, 0, mac));
+  CHECK_EQ(tt::hex_encode(mac, sizeof(mac)),
+           std::string("b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"));
+
+  // RFC 4231 test case 6.
+  uint8_t key[131];
+  std::memset(key, 0xaa, sizeof(key));
+  const char msg[] = "Test Using Larger Than Block-Size Key - Hash Key First";
+  REQUIRE(tang::hmac_sha256(key, sizeof(key),
+                            reinterpret_cast<const uint8_t *>(msg),
+                            sizeof(msg) - 1, mac));
+  CHECK_EQ(tt::hex_encode(mac, sizeof(mac)),
+           std::string("60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"));
+}
+
+TEST(gcm_preserves_tag_lengths) {
+  const uint8_t key[tang::kAes128KeySize] = {};
+  const uint8_t iv[tang::kGcmIvSize] = {};
+  const uint8_t zeros[16] = {};
+  const auto ciphertext = tt::hex_decode("0388dace60b6a392f328c2b971b2fe78");
+  auto tag = tt::hex_decode("ab6e47d42cec13bdf53a67b21257bddf");
+  uint8_t plaintext[sizeof(zeros)];
+  for (size_t len = 4; len <= tag.size(); ++len) {
+    REQUIRE(tang::jwe_gcm_decrypt(plaintext, ciphertext.data(),
+                                  ciphertext.size(), key, sizeof(key), iv,
+                                  sizeof(iv), tag.data(), len, nullptr, 0));
+    CHECK(std::memcmp(plaintext, zeros, sizeof(zeros)) == 0);
+    tag[len - 1] ^= 1;
+    CHECK(!tang::jwe_gcm_decrypt(plaintext, ciphertext.data(),
+                                 ciphertext.size(), key, sizeof(key), iv,
+                                 sizeof(iv), tag.data(), len, nullptr, 0));
+    tag[len - 1] ^= 1;
+  }
+
+  const uint8_t salt[tang::kPasswordSaltSize] = {};
+  uint8_t local_ciphertext[sizeof(zeros)];
+  uint8_t full_tag[tang::kGcmTagSize];
+  REQUIRE(tang::encrypt_local_data_gcm(local_ciphertext, zeros, sizeof(zeros),
+                                      "password", 8, salt, sizeof(salt), 2,
+                                      iv, sizeof(iv), full_tag, sizeof(full_tag)));
+  for (size_t len = 4; len <= sizeof(full_tag); ++len) {
+    uint8_t local_tag[tang::kGcmTagSize];
+    REQUIRE(tang::encrypt_local_data_gcm(local_ciphertext, zeros, sizeof(zeros),
+                                        "password", 8, salt, sizeof(salt), 2,
+                                        iv, sizeof(iv), local_tag, len));
+    CHECK(std::memcmp(local_tag, full_tag, len) == 0);
+  }
+}

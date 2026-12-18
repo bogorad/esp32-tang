@@ -5,8 +5,11 @@
 
 #include <mutex>
 
+#include <mbedtls/version.h>
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
+#endif
 
 namespace tang {
 
@@ -24,10 +27,12 @@ enum class ThumbprintHash { kSha1, kSha256 };
 using TangRandomFunc = int (*)(void *ctx, unsigned char *output, size_t len);
 
 struct TangRngContext {
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
   mbedtls_entropy_context entropy;
   mbedtls_ctr_drbg_context ctr_drbg;
+#endif
   bool initialized;
-  std::mutex mutex;  // serializes ctr_drbg access across tasks
+  std::mutex mutex;  // serializes access to this RNG context across tasks
 
   TangRngContext();
   TangRngContext(const TangRngContext &) = delete;
@@ -82,8 +87,8 @@ bool jwe_gcm_decrypt(uint8_t *plaintext, const uint8_t *ciphertext,
                      const uint8_t *iv, size_t iv_len, const uint8_t *tag,
                      size_t tag_len, const uint8_t *aad, size_t aad_len);
 
-// HMAC-SHA256, HKDF-SHA256 (RFC 5869) and PBKDF2-HMAC-SHA256 (RFC 8018), built
-// on mbedtls_md so they do not depend on optional mbedTLS HKDF/PKCS5 modules.
+// HMAC-SHA256, HKDF-SHA256 (RFC 5869) and PBKDF2-HMAC-SHA256 (RFC 8018),
+// independent of optional mbedTLS HKDF/PKCS5 modules.
 bool hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data,
                  size_t data_len, uint8_t out[kSha256DigestSize]);
 bool hkdf_sha256_extract(const uint8_t *salt, size_t salt_len,

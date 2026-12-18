@@ -3,11 +3,25 @@
 #include <cstring>
 #include <string>
 
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+#include <memory>
+#include <new>
+#ifndef MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
+#endif
+#endif
+
 #if defined(USE_ESP_IDF)
 #include <mbedtls/esp_config.h>
 #endif
 
 #include <mbedtls/base64.h>
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+#include <mbedtls/private/bignum.h>
+#include <mbedtls/private/ecp.h>
+#include <mbedtls/private/gcm.h>
+#include <psa/crypto.h>
+#else
 #include <mbedtls/ecdsa.h>
 #include <mbedtls/ecp.h>
 #include <mbedtls/bignum.h>
@@ -15,8 +29,11 @@
 #include <mbedtls/md.h>
 #include <mbedtls/sha1.h>
 #include <mbedtls/sha256.h>
-#include <mbedtls/version.h>
+#endif
 
+// mbedTLS 4.x uses PSA for random bytes, hashes, HMAC, AES-GCM, and P-256
+// key generation, export, ECDH and signing. Tang /rec still needs the full
+// ECP point. The legacy GCM helpers cover tag lengths that PSA disallows.
 // mbedTLS 2.x (for example LibreTiny on rtl87xx) differs from 3.x:
 //  - mbedtls_sha1/sha256_{starts,update,finish} return void in 2.x. Since 2.7
 //    the int-returning variants are named *_ret. Before 2.7 only void exists.
@@ -28,6 +45,160 @@
 
 namespace tang {
 namespace {
+
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+using Sha256Context = psa_hash_operation_t;
+void sha256_init(Sha256Context *ctx) { *ctx = psa_hash_operation_init(); }
+
+int sha256_starts(Sha256Context *ctx) {
+  psa_status_t status = psa_crypto_init();
+  if (status != PSA_SUCCESS) {
+    return status;
+  }
+  return psa_hash_setup(ctx, PSA_ALG_SHA_256);
+}
+int sha256_update(Sha256Context *ctx, const uint8_t *data, size_t len) {
+  return psa_hash_update(ctx, data, len);
+}
+int sha256_finish(Sha256Context *ctx, uint8_t *digest) {
+  size_t len = 0;
+  return psa_hash_finish(ctx, digest, kSha256DigestSize, &len);
+}
+void sha256_free(Sha256Context *ctx) { psa_hash_abort(ctx); }
+
+int psa_digest(psa_algorithm_t alg, const uint8_t *data, size_t len,
+               uint8_t *digest, size_t digest_size) {
+  psa_status_t status = psa_crypto_init();
+  if (status != PSA_SUCCESS) {
+    return status;
+  }
+  size_t digest_len = 0;
+  return psa_hash_compute(alg, data, len, digest, digest_size, &digest_len);
+}
+int sha1_digest(const uint8_t *data, size_t len, uint8_t *digest) {
+  return psa_digest(PSA_ALG_SHA_1, data, len, digest, kSha1DigestSize);
+}
+
+constexpr auto kP256KeyType = PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_SECP_R1);
+constexpr auto kEs256Alg = PSA_ALG_ECDSA(PSA_ALG_SHA_256);
+constexpr auto kHmacSha256Alg = PSA_ALG_HMAC(PSA_ALG_SHA_256);
+constexpr uint8_t kUncompressedPoint = 0x04;
+
+struct PsaKey {
+  mbedtls_svc_key_id_t id = MBEDTLS_SVC_KEY_ID_INIT;
+
+  PsaKey() = default;
+  PsaKey(const PsaKey &) = delete;
+  PsaKey &operator=(const PsaKey &) = delete;
+  ~PsaKey() { psa_destroy_key(id); }
+
+  bool import(psa_key_type_t type, psa_key_usage_t usage, psa_algorithm_t alg,
+              const uint8_t *data, size_t len) {
+    psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+    psa_set_key_type(&attributes, type);
+    psa_set_key_usage_flags(&attributes, usage);
+    psa_set_key_algorithm(&attributes, alg);
+    return psa_crypto_init() == PSA_SUCCESS &&
+           psa_import_key(&attributes, data, len, &id) == PSA_SUCCESS;
+  }
+};
+
+bool export_p256_public_key(const PsaKey &key, uint8_t *pub_key) {
+  uint8_t encoded[1 + kEcPublicKeySize];
+  size_t len = 0;
+  if (psa_export_public_key(key.id, encoded, sizeof(encoded), &len) !=
+          PSA_SUCCESS ||
+      len != sizeof(encoded) || encoded[0] != kUncompressedPoint) {
+    return false;
+  }
+  std::memcpy(pub_key, encoded + 1, kEcPublicKeySize);
+  return true;
+}
+
+bool import_hmac_sha256_key(PsaKey &key, const uint8_t *data, size_t len) {
+  if (len == 0) {
+    // PSA rejects zero-length keys. Both keys pad to the same HMAC block.
+    constexpr uint8_t empty_key = 0;
+    return key.import(PSA_KEY_TYPE_HMAC, PSA_KEY_USAGE_SIGN_MESSAGE,
+                      kHmacSha256Alg, &empty_key, sizeof(empty_key));
+  }
+  constexpr size_t kSha256BlockSize = 64;
+  if (len <= kSha256BlockSize) {
+    return key.import(PSA_KEY_TYPE_HMAC, PSA_KEY_USAGE_SIGN_MESSAGE,
+                      kHmacSha256Alg, data, len);
+  }
+
+  // RFC 2104 hashes long keys first. This also keeps PSA key sizes bounded.
+  uint8_t digest[kSha256DigestSize];
+  const bool ok = sha256_digest(data, len, digest) &&
+                  key.import(PSA_KEY_TYPE_HMAC, PSA_KEY_USAGE_SIGN_MESSAGE,
+                             kHmacSha256Alg, digest, sizeof(digest));
+  secure_zero(digest, sizeof(digest));
+  return ok;
+}
+
+bool psa_gcm_tag_length_supported(size_t tag_len) {
+  return tag_len == 4 || tag_len == 8 || (tag_len >= 12 && tag_len <= kGcmTagSize);
+}
+
+bool psa_gcm_encrypt(uint8_t *ciphertext, const uint8_t *plaintext,
+                     size_t len, const uint8_t *key_data, const uint8_t *iv,
+                     size_t iv_len, uint8_t *tag, size_t tag_len) {
+  if (len > SIZE_MAX - tag_len) {
+    return false;
+  }
+  const auto alg = PSA_ALG_AEAD_WITH_SHORTENED_TAG(PSA_ALG_GCM, tag_len);
+  PsaKey key;
+  if (!key.import(PSA_KEY_TYPE_AES, PSA_KEY_USAGE_ENCRYPT, alg,
+                  key_data, kAes128KeySize)) {
+    return false;
+  }
+  const size_t combined_size = len + tag_len;
+  const std::unique_ptr<uint8_t[]> combined{
+      new (std::nothrow) uint8_t[combined_size]};
+  size_t written = 0;
+  if (!combined ||
+      psa_aead_encrypt(key.id, alg, iv, iv_len, nullptr, 0, plaintext, len,
+                       combined.get(), combined_size, &written) != PSA_SUCCESS ||
+      written != combined_size) {
+    return false;
+  }
+  std::memcpy(ciphertext, combined.get(), len);
+  std::memcpy(tag, combined.get() + len, tag_len);
+  return true;
+}
+
+bool psa_gcm_decrypt(uint8_t *plaintext, const uint8_t *ciphertext,
+                     size_t len, const uint8_t *key_data, size_t key_len,
+                     const uint8_t *iv, size_t iv_len, const uint8_t *tag,
+                     size_t tag_len, const uint8_t *aad, size_t aad_len) {
+  if (len > SIZE_MAX - tag_len) {
+    return false;
+  }
+  const auto alg = PSA_ALG_AEAD_WITH_SHORTENED_TAG(PSA_ALG_GCM, tag_len);
+  PsaKey key;
+  if (!key.import(PSA_KEY_TYPE_AES, PSA_KEY_USAGE_DECRYPT, alg, key_data,
+                  key_len)) {
+    return false;
+  }
+  const size_t combined_size = len + tag_len;
+  const std::unique_ptr<uint8_t[]> combined{
+      new (std::nothrow) uint8_t[combined_size]};
+  if (!combined) {
+    return false;
+  }
+  std::memcpy(combined.get(), ciphertext, len);
+  std::memcpy(combined.get() + len, tag, tag_len);
+  size_t written = 0;
+  return psa_aead_decrypt(key.id, alg, iv, iv_len, aad, aad_len, combined.get(),
+                          combined_size, plaintext, len, &written) ==
+             PSA_SUCCESS &&
+         written == len;
+}
+#else
+using Sha256Context = mbedtls_sha256_context;
+void sha256_init(Sha256Context *ctx) { mbedtls_sha256_init(ctx); }
+void sha256_free(Sha256Context *ctx) { mbedtls_sha256_free(ctx); }
 
 #if MBEDTLS_VERSION_NUMBER >= 0x03000000
 int sha256_starts(mbedtls_sha256_context *ctx) { return mbedtls_sha256_starts(ctx, 0); }
@@ -63,6 +234,75 @@ int sha1_digest(const uint8_t *data, size_t len, uint8_t *digest) {
 #endif
 
 constexpr char kRngPersonalization[] = "esp32_tang_server";
+#endif
+
+// Keep one HMAC key for all blocks and iterations of a derivation.
+class HmacSha256 {
+ public:
+  HmacSha256() {
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
+    mbedtls_md_init(&context_);
+#endif
+  }
+  HmacSha256(const HmacSha256 &) = delete;
+  HmacSha256 &operator=(const HmacSha256 &) = delete;
+
+  ~HmacSha256() {
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    psa_mac_abort(&operation_);
+#else
+    mbedtls_md_free(&context_);
+#endif
+  }
+
+  bool set_key(const uint8_t *key, size_t len) {
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    return import_hmac_sha256_key(key_, key, len);
+#else
+    const auto *info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+    static const uint8_t kEmpty = 0;
+    return info != nullptr && mbedtls_md_setup(&context_, info, 1) == 0 &&
+           mbedtls_md_hmac_starts(&context_, key == nullptr ? &kEmpty : key,
+                                  len) == 0;
+#endif
+  }
+
+  bool start() {
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    return psa_mac_sign_setup(&operation_, key_.id, kHmacSha256Alg) ==
+           PSA_SUCCESS;
+#else
+    return mbedtls_md_hmac_reset(&context_) == 0;
+#endif
+  }
+
+  bool update(const uint8_t *data, size_t len) {
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    return psa_mac_update(&operation_, data, len) == PSA_SUCCESS;
+#else
+    return mbedtls_md_hmac_update(&context_, data, len) == 0;
+#endif
+  }
+
+  bool finish(uint8_t *out) {
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+    size_t len = 0;
+    return psa_mac_sign_finish(&operation_, out, kSha256DigestSize, &len) ==
+               PSA_SUCCESS &&
+           len == kSha256DigestSize;
+#else
+    return mbedtls_md_hmac_finish(&context_, out) == 0;
+#endif
+  }
+
+ private:
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+  PsaKey key_;
+  psa_mac_operation_t operation_ = PSA_MAC_OPERATION_INIT;
+#else
+  mbedtls_md_context_t context_;
+#endif
+};
 
 void write_be32(uint8_t *buf, uint32_t val) {
   buf[0] = (val >> 24) & 0xFF;
@@ -74,18 +314,32 @@ void write_be32(uint8_t *buf, uint32_t val) {
 }  // namespace
 
 TangRngContext::TangRngContext() : initialized(false) {
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
   mbedtls_entropy_init(&entropy);
   mbedtls_ctr_drbg_init(&ctr_drbg);
+#endif
 }
 
 TangRngContext::~TangRngContext() {
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
   mbedtls_ctr_drbg_free(&ctr_drbg);
   mbedtls_entropy_free(&entropy);
+#endif
   initialized = false;
 }
 
 int rng_callback(void *ctx, unsigned char *output, size_t len) {
   TangRngContext *rng = static_cast<TangRngContext *>(ctx);
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+  if (rng == nullptr) {
+    return PSA_ERROR_INVALID_ARGUMENT;
+  }
+  std::lock_guard<std::mutex> lock(rng->mutex);
+  if (!rng->initialized) {
+    return PSA_ERROR_BAD_STATE;
+  }
+  return psa_generate_random(output, len);
+#else
   if (rng == nullptr || !rng->initialized) {
     return MBEDTLS_ERR_CTR_DRBG_ENTROPY_SOURCE_FAILED;
   }
@@ -93,6 +347,7 @@ int rng_callback(void *ctx, unsigned char *output, size_t len) {
   // reach this.
   std::lock_guard<std::mutex> lock(rng->mutex);
   return mbedtls_ctr_drbg_random(&rng->ctr_drbg, output, len);
+#endif
 }
 
 int init_rng(TangRngContext *rng) {
@@ -105,10 +360,14 @@ int init_rng(TangRngContext *rng) {
     return 0;
   }
 
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+  int ret = psa_crypto_init();
+#else
   int ret = mbedtls_ctr_drbg_seed(
       &rng->ctr_drbg, mbedtls_entropy_func, &rng->entropy,
       reinterpret_cast<const unsigned char *>(kRngPersonalization),
       std::strlen(kRngPersonalization));
+#endif
   if (ret != 0) {
     return ret;
   }
@@ -123,10 +382,12 @@ void cleanup_rng(TangRngContext *rng) {
   }
   std::lock_guard<std::mutex> lock(rng->mutex);
 
+#if MBEDTLS_VERSION_NUMBER < 0x04000000
   mbedtls_ctr_drbg_free(&rng->ctr_drbg);
   mbedtls_entropy_free(&rng->entropy);
   mbedtls_entropy_init(&rng->entropy);
   mbedtls_ctr_drbg_init(&rng->ctr_drbg);
+#endif
   rng->initialized = false;
 }
 
@@ -259,8 +520,12 @@ bool sha256_digest(const uint8_t *data, size_t data_len,
     return false;
   }
 
-  mbedtls_sha256_context sha_ctx;
-  mbedtls_sha256_init(&sha_ctx);
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+  return psa_digest(PSA_ALG_SHA_256, data, data_len, digest, kSha256DigestSize) ==
+         PSA_SUCCESS;
+#else
+  Sha256Context sha_ctx;
+  sha256_init(&sha_ctx);
 
   int ret = sha256_starts(&sha_ctx);
   if (ret == 0 && data_len != 0) {
@@ -270,8 +535,9 @@ bool sha256_digest(const uint8_t *data, size_t data_len,
     ret = sha256_finish(&sha_ctx, digest);
   }
 
-  mbedtls_sha256_free(&sha_ctx);
+  sha256_free(&sha_ctx);
   return ret == 0;
+#endif
 }
 
 bool generate_ec_keypair(TangRngContext *rng, uint8_t pub_key[kEcPublicKeySize],
@@ -280,6 +546,24 @@ bool generate_ec_keypair(TangRngContext *rng, uint8_t pub_key[kEcPublicKeySize],
     return false;
   }
 
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+  psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&attributes, kP256KeyType);
+  psa_set_key_bits(&attributes, kEcPrivateKeySize * 8);
+  psa_set_key_usage_flags(&attributes, PSA_KEY_USAGE_EXPORT);
+  PsaKey key;
+  if (psa_generate_key(&attributes, &key.id) != PSA_SUCCESS ||
+      !export_p256_public_key(key, pub_key)) {
+    return false;
+  }
+  size_t len = 0;
+  if (psa_export_key(key.id, priv_key, kEcPrivateKeySize, &len) != PSA_SUCCESS ||
+      len != kEcPrivateKeySize) {
+    secure_zero(priv_key, kEcPrivateKeySize);
+    return false;
+  }
+  return true;
+#else
   mbedtls_ecp_group grp;
   mbedtls_ecp_point Q;
   mbedtls_mpi d;
@@ -309,6 +593,7 @@ bool generate_ec_keypair(TangRngContext *rng, uint8_t pub_key[kEcPublicKeySize],
   mbedtls_ecp_point_free(&Q);
   mbedtls_mpi_free(&d);
   return ret == 0;
+#endif
 }
 
 bool compute_ec_public_key(TangRngContext *rng,
@@ -318,6 +603,11 @@ bool compute_ec_public_key(TangRngContext *rng,
     return false;
   }
 
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+  PsaKey key;
+  return key.import(kP256KeyType, 0, PSA_ALG_NONE, priv_key, kEcPrivateKeySize) &&
+         export_p256_public_key(key, pub_key);
+#else
   mbedtls_ecp_group grp;
   mbedtls_ecp_point Q;
   mbedtls_mpi d;
@@ -347,6 +637,7 @@ bool compute_ec_public_key(TangRngContext *rng,
   mbedtls_ecp_point_free(&Q);
   mbedtls_mpi_free(&d);
   return ret == 0;
+#endif
 }
 
 bool compute_ecdh_shared_secret(TangRngContext *rng,
@@ -358,6 +649,24 @@ bool compute_ecdh_shared_secret(TangRngContext *rng,
     return false;
   }
 
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+  PsaKey key;
+  if (!key.import(kP256KeyType, PSA_KEY_USAGE_DERIVE, PSA_ALG_ECDH, priv_key,
+                  kEcPrivateKeySize)) {
+    return false;
+  }
+  uint8_t peer[1 + kEcPublicKeySize] = {kUncompressedPoint};
+  std::memcpy(peer + 1, peer_pub_key, kEcPublicKeySize);
+  size_t len = 0;
+  if (psa_raw_key_agreement(PSA_ALG_ECDH, key.id, peer, sizeof(peer),
+                            shared_secret, kEcPrivateKeySize, &len) !=
+          PSA_SUCCESS ||
+      len != kEcPrivateKeySize) {
+    secure_zero(shared_secret, kEcPrivateKeySize);
+    return false;
+  }
+  return true;
+#else
   mbedtls_ecp_group grp;
   mbedtls_ecp_point Q;
   mbedtls_mpi d;
@@ -397,6 +706,7 @@ bool compute_ecdh_shared_secret(TangRngContext *rng,
   mbedtls_ecp_point_free(&Q);
   mbedtls_mpi_free(&d);
   return ret == 0;
+#endif
 }
 
 bool compute_ec_point_multiply(TangRngContext *rng,
@@ -513,6 +823,18 @@ bool sign_es256(TangRngContext *rng, const uint8_t priv_key[kEcPrivateKeySize],
     return false;
   }
 
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+  PsaKey key;
+  size_t len = 0;
+  const bool ok =
+      key.import(kP256KeyType, PSA_KEY_USAGE_SIGN_HASH, kEs256Alg, priv_key,
+                 kEcPrivateKeySize) &&
+      psa_sign_hash(key.id, kEs256Alg, digest, sizeof(digest), signature,
+                    kEcPublicKeySize, &len) == PSA_SUCCESS &&
+      len == kEcPublicKeySize;
+  secure_zero(digest, sizeof(digest));
+  return ok;
+#else
   mbedtls_ecp_group grp;
   mbedtls_mpi d;
   mbedtls_mpi r;
@@ -545,6 +867,7 @@ bool sign_es256(TangRngContext *rng, const uint8_t priv_key[kEcPrivateKeySize],
   mbedtls_ecp_group_free(&grp);
   secure_zero(digest, sizeof(digest));
   return ret == 0;
+#endif
 }
 
 bool concat_kdf(uint8_t *output_key, size_t output_key_len_bytes,
@@ -555,15 +878,15 @@ bool concat_kdf(uint8_t *output_key, size_t output_key_len_bytes,
     return false;
   }
 
-  mbedtls_sha256_context sha_ctx;
+  Sha256Context sha_ctx;
   uint8_t round_counter[4];
   uint8_t field_len_be[4];
   const uint8_t zeros[4] = {0};
   uint8_t digest[kSha256DigestSize];
 
-  mbedtls_sha256_init(&sha_ctx);
+  sha256_init(&sha_ctx);
   if (sha256_starts(&sha_ctx) != 0) {
-    mbedtls_sha256_free(&sha_ctx);
+    sha256_free(&sha_ctx);
     return false;
   }
 
@@ -594,7 +917,7 @@ bool concat_kdf(uint8_t *output_key, size_t output_key_len_bytes,
     ret = sha256_finish(&sha_ctx, digest);
   }
 
-  mbedtls_sha256_free(&sha_ctx);
+  sha256_free(&sha_ctx);
   if (ret == 0) {
     std::memcpy(output_key, digest, output_key_len_bytes);
   }
@@ -610,6 +933,13 @@ bool jwe_gcm_decrypt(uint8_t *plaintext, const uint8_t *ciphertext,
       iv == nullptr || tag == nullptr || (aad == nullptr && aad_len != 0)) {
     return false;
   }
+
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+  if (psa_gcm_tag_length_supported(tag_len)) {
+    return psa_gcm_decrypt(plaintext, ciphertext, ciphertext_len, cek, cek_len,
+                           iv, iv_len, tag, tag_len, aad, aad_len);
+  }
+#endif
 
   mbedtls_gcm_context gcm_ctx;
   mbedtls_gcm_init(&gcm_ctx);
@@ -627,15 +957,27 @@ bool jwe_gcm_decrypt(uint8_t *plaintext, const uint8_t *ciphertext,
 
 bool hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data,
                  size_t data_len, uint8_t out[kSha256DigestSize]) {
-  const mbedtls_md_info_t *info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-  if (info == nullptr || out == nullptr || (key == nullptr && key_len != 0) ||
+  if (out == nullptr || (key == nullptr && key_len != 0) ||
       (data == nullptr && data_len != 0)) {
+    return false;
+  }
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+  PsaKey imported_key;
+  size_t len = 0;
+  return import_hmac_sha256_key(imported_key, key, key_len) &&
+         psa_mac_compute(imported_key.id, kHmacSha256Alg, data, data_len, out,
+                          kSha256DigestSize, &len) == PSA_SUCCESS &&
+         len == kSha256DigestSize;
+#else
+  const mbedtls_md_info_t *info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+  if (info == nullptr) {
     return false;
   }
   static const uint8_t kEmpty = 0;
   return mbedtls_md_hmac(info, key == nullptr ? &kEmpty : key, key_len,
                          data == nullptr ? &kEmpty : data, data_len,
                          out) == 0;
+#endif
 }
 
 bool hkdf_sha256_extract(const uint8_t *salt, size_t salt_len,
@@ -649,26 +991,21 @@ bool hkdf_sha256_extract(const uint8_t *salt, size_t salt_len,
 bool hkdf_sha256_expand(const uint8_t prk[kSha256DigestSize],
                         const uint8_t *info, size_t info_len, uint8_t *okm,
                         size_t okm_len) {
-  const mbedtls_md_info_t *info_md =
-      mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-  if (info_md == nullptr || prk == nullptr || okm == nullptr ||
+  if (prk == nullptr || okm == nullptr ||
       (info == nullptr && info_len != 0) || okm_len == 0 ||
       okm_len > 255 * kSha256DigestSize) {
     return false;
   }
 
-  mbedtls_md_context_t ctx;
-  mbedtls_md_init(&ctx);
+  HmacSha256 hmac;
   uint8_t t[kSha256DigestSize];
   size_t t_len = 0;
   size_t produced = 0;
-  bool ok = mbedtls_md_setup(&ctx, info_md, 1) == 0;
+  bool ok = hmac.set_key(prk, kSha256DigestSize);
   for (uint8_t counter = 1; ok && produced < okm_len; ++counter) {
-    ok = mbedtls_md_hmac_starts(&ctx, prk, kSha256DigestSize) == 0 &&
-         (t_len == 0 || mbedtls_md_hmac_update(&ctx, t, t_len) == 0) &&
-         (info_len == 0 || mbedtls_md_hmac_update(&ctx, info, info_len) == 0) &&
-         mbedtls_md_hmac_update(&ctx, &counter, 1) == 0 &&
-         mbedtls_md_hmac_finish(&ctx, t) == 0;
+    ok = hmac.start() && (t_len == 0 || hmac.update(t, t_len)) &&
+         (info_len == 0 || hmac.update(info, info_len)) &&
+         hmac.update(&counter, 1) && hmac.finish(t);
     if (ok) {
       t_len = sizeof(t);
       const size_t n = (okm_len - produced) < t_len ? (okm_len - produced)
@@ -677,7 +1014,6 @@ bool hkdf_sha256_expand(const uint8_t prk[kSha256DigestSize],
       produced += n;
     }
   }
-  mbedtls_md_free(&ctx);
   secure_zero(t, sizeof(t));
   if (!ok) {
     secure_zero(okm, okm_len);
@@ -688,21 +1024,14 @@ bool hkdf_sha256_expand(const uint8_t prk[kSha256DigestSize],
 bool pbkdf2_hmac_sha256(const uint8_t *password, size_t password_len,
                         const uint8_t *salt, size_t salt_len,
                         uint32_t iterations, uint8_t *out, size_t out_len) {
-  const mbedtls_md_info_t *info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-  if (info == nullptr || (password == nullptr && password_len != 0) ||
+  if ((password == nullptr && password_len != 0) ||
       salt == nullptr || salt_len == 0 || iterations == 0 || out == nullptr ||
       out_len == 0) {
     return false;
   }
 
-  mbedtls_md_context_t ctx;
-  mbedtls_md_init(&ctx);
-  bool ok = mbedtls_md_setup(&ctx, info, 1) == 0;
-  static const uint8_t kEmpty = 0;
-  const uint8_t *key = password == nullptr ? &kEmpty : password;
-  if (ok) {
-    ok = mbedtls_md_hmac_starts(&ctx, key, password_len) == 0;
-  }
+  HmacSha256 hmac;
+  bool ok = hmac.set_key(password, password_len);
 
   size_t produced = 0;
   for (uint32_t block = 1; ok && produced < out_len; ++block) {
@@ -710,16 +1039,12 @@ bool pbkdf2_hmac_sha256(const uint8_t *password, size_t password_len,
     write_be32(be, block);
     uint8_t u[kSha256DigestSize];
     uint8_t acc[kSha256DigestSize];
-    ok = mbedtls_md_hmac_reset(&ctx) == 0 &&
-         mbedtls_md_hmac_update(&ctx, salt, salt_len) == 0 &&
-         mbedtls_md_hmac_update(&ctx, be, sizeof(be)) == 0 &&
-         mbedtls_md_hmac_finish(&ctx, u) == 0;
+    ok = hmac.start() && hmac.update(salt, salt_len) &&
+         hmac.update(be, sizeof(be)) && hmac.finish(u);
     if (ok) {
       std::memcpy(acc, u, sizeof(acc));
       for (uint32_t i = 1; ok && i < iterations; ++i) {
-        ok = mbedtls_md_hmac_reset(&ctx) == 0 &&
-             mbedtls_md_hmac_update(&ctx, u, sizeof(u)) == 0 &&
-             mbedtls_md_hmac_finish(&ctx, u) == 0;
+        ok = hmac.start() && hmac.update(u, sizeof(u)) && hmac.finish(u);
         if (ok) {
           for (size_t j = 0; j < sizeof(acc); ++j) {
             acc[j] ^= u[j];
@@ -736,7 +1061,6 @@ bool pbkdf2_hmac_sha256(const uint8_t *password, size_t password_len,
     secure_zero(u, sizeof(u));
     secure_zero(acc, sizeof(acc));
   }
-  mbedtls_md_free(&ctx);
   if (!ok) {
     secure_zero(out, out_len);
   }
@@ -872,8 +1196,18 @@ bool encrypt_local_data_gcm(uint8_t *ciphertext, const uint8_t *plaintext,
   uint8_t key[kAes128KeySize];
   if (!derive_key_from_password(key, sizeof(key), password, password_len, salt,
                                 salt_len, iterations)) {
+    secure_zero(key, sizeof(key));
     return false;
   }
+
+#if MBEDTLS_VERSION_NUMBER >= 0x04000000
+  if (psa_gcm_tag_length_supported(tag_len)) {
+    const bool ok = psa_gcm_encrypt(ciphertext, plaintext, data_len, key, iv,
+                                     iv_len, tag, tag_len);
+    secure_zero(key, sizeof(key));
+    return ok;
+  }
+#endif
 
   mbedtls_gcm_context gcm_ctx;
   mbedtls_gcm_init(&gcm_ctx);
@@ -905,22 +1239,15 @@ bool decrypt_local_data_gcm(uint8_t *plaintext, const uint8_t *ciphertext,
   uint8_t key[kAes128KeySize];
   if (!derive_key_from_password(key, sizeof(key), password, password_len, salt,
                                 salt_len, iterations)) {
+    secure_zero(key, sizeof(key));
     return false;
   }
 
-  mbedtls_gcm_context gcm_ctx;
-  mbedtls_gcm_init(&gcm_ctx);
-
-  int ret = mbedtls_gcm_setkey(&gcm_ctx, MBEDTLS_CIPHER_ID_AES, key,
-                               sizeof(key) * 8);
-  if (ret == 0) {
-    ret = mbedtls_gcm_auth_decrypt(&gcm_ctx, data_len, iv, iv_len, nullptr, 0,
-                                   tag, tag_len, ciphertext, plaintext);
-  }
-
-  mbedtls_gcm_free(&gcm_ctx);
+  const bool ok = jwe_gcm_decrypt(plaintext, ciphertext, data_len, key,
+                                  sizeof(key), iv, iv_len, tag, tag_len,
+                                  nullptr, 0);
   secure_zero(key, sizeof(key));
-  return ret == 0;
+  return ok;
 }
 
 }  // namespace tang

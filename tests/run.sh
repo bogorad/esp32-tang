@@ -5,6 +5,9 @@
 # curl. If a tool is missing and nix is available, this script re-runs itself
 # inside `nix shell` with the tools. If a tool is still missing, it fails; it
 # never skips tests.
+#
+# To test mbedTLS 4.x, use a prefix with its TF-PSA-Crypto CMake package:
+# MBEDTLS_PREFIX=/path/to/mbedtls4 TANG_TEST_BUILD_DIR=/path/to/build-4 tests/run.sh
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
 build_dir="${TANG_TEST_BUILD_DIR:-$root/build-tests}"
@@ -37,7 +40,7 @@ if [ -z "$prefix" ] && [ -d /usr/include/mbedtls ]; then
   prefix=/usr
 fi
 if [ -z "$prefix" ]; then
-  echo "run.sh: ERROR: set MBEDTLS_PREFIX to an mbedTLS 3.x install prefix" >&2
+  echo "run.sh: ERROR: set MBEDTLS_PREFIX to an mbedTLS 3.x or 4.x install prefix" >&2
   exit 1
 fi
 

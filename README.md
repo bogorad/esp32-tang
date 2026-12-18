@@ -9,6 +9,8 @@ share one Tang core in `components/tang_server/` (also linked from `src/`):
 
 ## What's new (2026-11-19)
 
+- **mbedTLS 4.x support**. `tang_crypto` builds with the PSA Crypto API on
+  ESP-IDF 6.x and ESPHome 2026.12+. The 2.x and 3.x paths are unchanged.
 - **`signing_thumbprint` text sensor** (diagnostic): the SHA-256 thumbprint of
   the signing key, for Clevis bindings. Works in both modes.
 - **Tang endpoints bypass `web_server` auth** (ESPHome 2026.3.0 or later), so
