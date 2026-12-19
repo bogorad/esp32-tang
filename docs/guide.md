@@ -57,9 +57,9 @@ A thief who gets both, and a network where the server answers, can unlock.
 
 ### Password mode: threat model
 
-- Provision a new device with a build that sets `initial_password`. Firmware
-  builds without it. On a blank device, that firmware answers `503` on every
-  Tang path because the server fails to start. Only the device log shows why.
+- Provision a new device with a build that sets `initial_password`. The build
+  succeeds without `initial_password`, but a blank device then does not start
+  the Tang server. Every Tang path returns `503`. Only the device log shows why.
 - The exchange key is in flash, encrypted with a key made from
   the provisioning password (PBKDF2-HMAC-SHA256, random salt). Flash extraction
   allows an offline guess of the password, so use a long random password and

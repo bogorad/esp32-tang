@@ -45,12 +45,14 @@ esphome-tang/tang-init-demo.sh http://<esphome-address> 'your-tang-initial-passw
 ```
 
 Provision a new password-mode device with a build that sets `initial_password`.
-Firmware builds without it. On a blank device, that firmware answers `503` on
-every Tang path because the server fails to start. Only the device log shows
-why. After provisioning, you can omit `initial_password` to reduce password
-exposure in device flash. The previous image can stay in the other OTA app
-slot, and the password stays in `secrets.yaml` and the ESPHome build folder on
-the build host. See [Provisioning and runtime images](../README.md#provisioning-and-runtime-images).
+The build succeeds without `initial_password`, but a blank device then does
+not start the Tang server. Every Tang path returns `503`. Only the device log
+shows why.
+
+After provisioning, you can omit `initial_password` to reduce password exposure
+in device flash. The previous image can stay in the other OTA app slot, and
+the password stays in `secrets.yaml` and the ESPHome build folder on the build
+host. See [Provisioning and runtime images](../README.md#provisioning-and-runtime-images).
 
 Give the script the `tang_initial_password` used to provision the device.
 The script fetches `/pub`, activates the Tang server, fetches `/adv/`, then runs a

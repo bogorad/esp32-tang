@@ -20,8 +20,9 @@ Platform and build:
   (M5Stack Atom), unattended mode. After the update, `/adv` keys did not
   change and bindings made before the update still decrypt.
 - **mbedTLS 2.x build fix** (for LibreTiny, rtl87xx): the crypto code builds
-  with mbedTLS 2.x and 3.x. rtl87xx is still not supported: the firmware build
-  stops at `std::mutex`, which the LibreTiny ARM toolchain does not provide.
+  with mbedTLS 2.x and 3.x. The host tests passed on both when the fix was
+  made. rtl87xx is still not supported: the firmware build stops at
+  `std::mutex`, which the LibreTiny ARM toolchain does not provide.
 - **POST body handling for ESPHome 2026.8 and later** (`handleBody`). Older
   versions use the socket-read fallback.
 - **Standalone firmware removed**. The ESP-IDF/Arduino firmware (`main/`,
@@ -208,9 +209,9 @@ exchange key is encrypted with a key from the password using
 on an ESP32, an estimate). Both keys are stored in ESPHome preferences in a
 versioned record (magic, version, length, SHA-256 checksum).
 
-Firmware for a first flash builds without `initial_password`. On a device
-with no stored record, the Tang server fails to start and answers `503` on
-every Tang path. Only the device log shows why.
+The build succeeds without `initial_password`, but a blank device then does
+not start the Tang server. Every Tang path returns `503`. Only the device log
+shows why.
 
 After provisioning, omit `initial_password` to leave the password out of the
 runtime image. After one OTA update, the previous image with the password can
@@ -235,11 +236,12 @@ also remains in `secrets.yaml` and the ESPHome build folder on the build host.
   first failure, doubling, at most 5 min (`429`). The counter lives in RAM.
 - A stored record that fails validation (corrupt, other format, older
   firmware) is never replaced. The server logs an error, stays inactive and
-  answers `503`. To start over, change `reset_token` in a build that sets
-  `initial_password`. The record is wiped once when the configured token
-  differs from the stored one. Keep the new token in later builds. You can
-  omit the password again once the new record is stored. If the token slot
-  was lost too, erase the flash.
+  answers `503`. To reset, set both the new `reset_token` and `initial_password`
+  in the same build. If you change `reset_token` without `initial_password`,
+  storage stays unchanged and every Tang path returns `503`. With both set,
+  the record is wiped once when the configured token differs from the stored
+  one. Keep the new token in later builds. You can omit the password again
+  once the new record is stored. If the token slot was lost too, erase the flash.
 - Records from older firmware (single unsalted SHA-256 key derivation) do not
   decode and are never misread.
 - **Replay limit.** The activation JWE is encrypted to the admin key but has

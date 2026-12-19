@@ -48,8 +48,9 @@ external_components:
 
 tang_server:
   id: tang_component
-  # Include this setting to provision the device. Firmware builds without it.
-  # On a blank device it returns 503 on every Tang path. Check the device log.
+  # Include this setting to provision the device. The build succeeds without
+  # `initial_password`, but a blank device then does not start the Tang server.
+  # Every Tang path returns 503. Only the device log shows why.
   # You can omit it after provisioning. See the root README for OTA and build
   # host details.
   initial_password: !secret tang_initial_password
