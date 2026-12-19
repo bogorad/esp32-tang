@@ -30,8 +30,11 @@ gateway is needed. The test does not change host network settings.
 ## Run
 
 ```bash
-tests/luks/run.sh
+make test-luks
+nix run --no-update-lock-file .#luks-test
 ```
+
+You can also run `tests/luks/run.sh` directly.
 
 - `LUKS_TEST_TAP`: TAP name, default `fctang0`.
 - `LUKS_TEST_HOST_ADDR`: host TAP address with prefix, default `172.31.250.1/30`.
@@ -63,13 +66,9 @@ tests/luks/run.sh
 
 ## Flake and CI
 
-To expose the build artifacts, import `./tests/luks` with
-`{ inherit nixpkgs system; }` and export its `host` and `vm` derivations as
-packages for `x86_64-linux`. Run the Bash driver outside the Nix build sandbox;
-building the packages alone does not run the test.
+On `x86_64-linux`, the flake exports `luks-host` and `luks-vm` as packages.
+The `luks-test` app runs the Bash driver outside the Nix build sandbox.
 
-Use a Linux CI runner with KVM and TAP support. In a privileged setup step,
-create the TAP and configure the address and firewall as shown above. Run
-`tests/luks/run.sh` as the non-root runner user. Retain `last-run/` as an
-artifact, including on failure. Delete the TAP in an always-run teardown
-step if the runner is reused.
+The `luks-boot` job in `.github/workflows/ci.yml` enables KVM and configures
+the TAP on an Ubuntu runner. It runs the driver as the runner user and
+uploads `last-run/` as the `luks-boot-logs` artifact if the job fails.

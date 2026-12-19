@@ -54,6 +54,35 @@ jobs:
           nix registry add nixpkgs "$NIXPKGS" || exit 1
           MBEDTLS_PREFIX="$RUNNER_TEMP/mbedtls-$MBEDTLS_VERSION" bash tests/run.sh
 
+  luks-boot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5.0.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31.10.0
+      - name: Enable KVM and configure the TAP device
+        run: |
+          sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null <<'EOF' || exit 1
+          KERNEL=="kvm", MODE="0666", OPTIONS+="static_node=kvm"
+          EOF
+          sudo udevadm control --reload-rules || exit 1
+          sudo udevadm trigger --name-match=kvm || exit 1
+          sudo udevadm settle || exit 1
+          sudo ip tuntap add dev fctang0 mode tap user "$USER" || exit 1
+          sudo ip addr add 172.31.250.1/30 dev fctang0 || exit 1
+          sudo ip link set fctang0 up
+      - name: Run LUKS boot test
+        env:
+          LUKS_TEST_SCRATCH: ${{ runner.temp }}/luks-test
+        run: nix shell --no-update-lock-file "$NIXPKGS#ripgrep" -c bash tests/luks/run.sh
+      - name: Upload LUKS logs
+        if: failure()
+        uses: actions/upload-artifact@v4.6.2
+        with:
+          name: luks-boot-logs
+          path: ${{ runner.temp }}/luks-test/last-run/
+
   esphome-config:
     runs-on: ubuntu-latest
     steps:
