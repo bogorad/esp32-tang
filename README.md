@@ -3,7 +3,9 @@
 Tang server (Clevis network unlock for LUKS) for ESP32, built as the
 ESPHome external component `tang_server` in `components/tang_server/`.
 
-## What's new (2026-12-19)
+## What's new
+
+Platform and build:
 
 - **ESPHome 2026.12 and ESP-IDF 6.x support (mbedTLS 4.x)**. ESPHome 2026.12
   builds ESP32 with ESP-IDF 6.1, which ships mbedTLS 4. mbedTLS 4 removed the
@@ -14,16 +16,14 @@ ESPHome external component `tang_server` in `components/tang_server/`.
   exposes it. The mbedTLS 2.x and 3.x paths are unchanged.
 - **Same keys after the update**. Seed-derived keys and thumbprints are the
   same on mbedTLS 3 and 4. Existing Clevis bindings keep working.
-- **Deterministic ES256 signatures** (RFC 6979) on mbedTLS 4 when the build
-  enables them (ESP-IDF 6 does). The signature nonce then does not depend on
-  the random-number generator.
-- **GCM tag lengths on mbedTLS 4**: 4, 8 and 12 to 16 bytes, as PSA accepts.
-  Other lengths fail. Tang uses 16-byte tags.
-- **Host tests on mbedTLS 4**: set `MBEDTLS_PREFIX` to a TF-PSA-Crypto install
-  (see `tests/run.sh`). The tests pass on mbedTLS 3.6 and 4.1.
 - **Tested on hardware**: ESPHome 2026.12.1 on ESP32-C6 and on classic ESP32
   (M5Stack Atom), unattended mode. After the update, `/adv` keys did not
   change and bindings made before the update still decrypt.
+- **mbedTLS 2.x build fix** (for LibreTiny, rtl87xx): the crypto code builds
+  with mbedTLS 2.x and 3.x. rtl87xx is still not supported: the firmware build
+  stops at `std::mutex`, which the LibreTiny ARM toolchain does not provide.
+- **POST body handling for ESPHome 2026.8 and later** (`handleBody`). Older
+  versions use the socket-read fallback.
 - **Standalone firmware removed**. The ESP-IDF/Arduino firmware (`main/`,
   `standalone/`, `src/`, the ESP-IDF project files and the `idf.py` targets)
   is gone. The ESPHome component is the only firmware path.
@@ -31,49 +31,58 @@ ESPHome external component `tang_server` in `components/tang_server/`.
   component only from Python, so the 4 component files `__init__.py`,
   `sensor.py`, `text_sensor.py` and `binary_sensor.py` stay. Each is marked
   as an accepted evil. See [Python (accepted evil)](#python-accepted-evil).
-- **CI on GitHub Actions**: host tests on mbedTLS 3 and 4.1.1, the ESPHome
-  config test, and an ESPHome compile for ESP32-C6 and classic ESP32 on
-  ESPHome 2026.12.1 and `latest`. A weekly run shows a new ESPHome release
-  that breaks the build. The `latest` build does not block.
-- **LUKS boot test** (`tests/luks/`, `make test-luks`,
-  `nix run .#luks-test`): a NixOS microVM under Firecracker boots with a
-  LUKS root and systemd initrd. `boot.initrd.clevis` unlocks it through
-  the Tang server in unattended mode. The test also proves that the root
-  does not unlock when the server is down. It needs KVM and a TAP device
-  (see `tests/luks/README.md`). It uses no Python and no NixOS test driver.
-- **Password mode can omit `initial_password` after provisioning** (PR #2 by
-  `@cherjr`). See [Provisioning and runtime images](#provisioning-and-runtime-images).
-- **MIT license**. See [LICENSE](LICENSE).
 
-## What's new (2026-11-19)
-
-- **`signing_thumbprint` text sensor** (diagnostic): the SHA-256 thumbprint of
-  the signing key, for Clevis bindings. Works in both modes.
-- **Tang endpoints bypass `web_server` auth** (ESPHome 2026.3.0 or later), so
-  Clevis can unlock when `web_server: auth:` is set. See
-  [Authentication and `web_server`](#authentication-and-web_server).
-- **mbedTLS 2.x build fix** (for LibreTiny, rtl87xx): the crypto code builds
-  with mbedTLS 2.x and 3.x, and the host tests pass on both. rtl87xx is still
-  not supported: the firmware build stops at `std::mutex`, which the
-  LibreTiny ARM toolchain does not provide.
-
-## What's new (2026-11-18)
+Modes and protocol:
 
 - **Unattended mode** with seed-derived keys (HKDF-SHA256): options `seed` and
   `old_seeds`. The server is active at boot, with no activation and no flash
   writes.
+- **Password mode can omit `initial_password` after provisioning** (PR #2 by
+  `@cherjr`). See [Provisioning and runtime images](#provisioning-and-runtime-images).
 - **SHA-1 and SHA-256 key IDs** on `/adv/<thp>` and `/rec/<kid>`. Clevis 17 and
   later use SHA-256.
 - **Request path normalization**: Clevis URLs with a trailing slash and
-  `//adv` now work.
-- **POST body handling for ESPHome 2026.8 and later** (`handleBody`). Older
-  versions use the socket-read fallback.
+  `//adv` work.
+- **Tang endpoints bypass `web_server` auth** (ESPHome 2026.3.0 or later), so
+  Clevis can unlock when `web_server: auth:` is set. See
+  [Authentication and `web_server`](#authentication-and-web_server).
+- **`signing_thumbprint` text sensor** (diagnostic): the SHA-256 thumbprint of
+  the signing key, for Clevis bindings. Works in both modes.
+
+Security:
+
+- **Deterministic ES256 signatures** (RFC 6979) on mbedTLS 4 when the build
+  enables them (ESP-IDF 6 does). The signature nonce then does not depend on
+  the random-number generator.
+- **GCM tag lengths on mbedTLS 4**: 4, 8 and 12 to 16 bytes, as PSA accepts.
+  Other lengths fail. Tang uses 16-byte tags.
 - **Password-mode hardening**: no `GET /deactivate`, password check before
   any change, PBKDF2 with a random salt, back-off on wrong passwords, a
   versioned record, no silent re-init of a bad record, and `reset_token`.
 - **Thread safety**: one mutex in the core; ESPHome events go through a queue.
-- **Host test suite** with real Clevis round trips: `make test`.
 - **Example and secrets hygiene**: `secrets.sample.yaml`, no committed secrets.
+
+Tests and CI:
+
+- **Host test suite** with real Clevis round trips: `make test` or
+  `just test`. Set `MBEDTLS_PREFIX` to a TF-PSA-Crypto install to test
+  mbedTLS 4 (see `tests/run.sh`). The tests pass on mbedTLS 3.6 and 4.1.
+- **LUKS boot test** (`tests/luks/`, `just test-luks`, `make test-luks`,
+  `nix run .#luks-test`): a NixOS microVM under Firecracker boots with a
+  LUKS root and systemd initrd. `boot.initrd.clevis` unlocks it through
+  the Tang server in unattended mode. The test also proves that the root
+  does not unlock when the server is down. It needs KVM and a TAP device:
+  `just tap-up` and `just tap-down` start and stop it without permanent host
+  changes (see `tests/luks/README.md`). It uses no Python and no NixOS test
+  driver.
+- **CI on GitHub Actions**: host tests on mbedTLS 3 and 4.1.1, the ESPHome
+  config test, an ESPHome compile for ESP32-C6 and classic ESP32 on ESPHome
+  2026.12.1 and `latest`, and the LUKS boot test. A weekly run shows a new
+  ESPHome release that breaks the build. The `latest` build does not block.
+
+Project:
+
+- **MIT license**. See [LICENSE](LICENSE).
 
 New to Tang and Clevis, or setting up a device? Read the
 [guide](docs/guide.md): how network-bound unlock works, which mode to pick,

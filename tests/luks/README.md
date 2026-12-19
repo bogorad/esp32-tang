@@ -16,22 +16,33 @@ Bash, coreutils, iproute2, ripgrep, and util-linux. Install these tools on the
 host if you run the driver directly outside the development shell.
 Firecracker needs KVM; there is no software emulation fallback.
 
-Create a persistent TAP once. Run these commands as root; replace `TEST_USER`
-with the account that will run the test:
+From the repository root, start and check the TAP as the user who will run the
+test.
 
 ```bash
-ip tuntap add dev fctang0 mode tap user TEST_USER
-ip addr add 172.31.250.1/30 dev fctang0
-ip link set fctang0 up
+just tap-up
+just tap-status
 ```
 
-Allow TCP input from `fctang0` to `172.31.250.1` in the host firewall. The
-listener uses a free port, so do not assume port 80. No forwarding, DHCP, or
-gateway is needed. The test does not change host network settings.
+Run `just tap-down` after the test. Starting and stopping the TAP uses `sudo`
+for the device and the NixOS firewall rule. `just tap-status` uses `sudo -n` to
+read the firewall. On other firewalls, add and remove the input rule by hand.
+The listener uses a free TCP port. No forwarding, DHCP, or gateway is needed.
+
+If Just is unavailable, create the default TAP with the commands below. Allow
+input from `fctang0` in the host firewall. After the test, remove that rule and
+run `sudo ip tuntap del dev fctang0 mode tap`.
+
+```bash
+sudo ip tuntap add dev fctang0 mode tap user "$(id -un)"
+sudo ip addr add 172.31.250.1/30 dev fctang0
+sudo ip link set fctang0 up
+```
 
 ## Run
 
 ```bash
+just test-luks
 make test-luks
 nix run --no-update-lock-file .#luks-test
 ```
