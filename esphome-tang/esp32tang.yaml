@@ -1,6 +1,5 @@
-# Password mode: the Tang key is encrypted with tang_initial_password and must
-# be activated (POST /activate) after every boot. For unattended boot use
-# esp32tang-unattended.yaml instead.
+# Password mode needs POST /activate after each boot. Use
+# esp32tang-unattended.yaml for unattended boot.
 substitutions:
   device_name: esp32-tang
   friendly_name: ESP32 Tang
@@ -49,10 +48,14 @@ external_components:
 
 tang_server:
   id: tang_component
+  # Include this setting to provision the device. Firmware builds without it.
+  # On a blank device it returns 503 on every Tang path. Check the device log.
+  # You can omit it after provisioning. See the root README for OTA and build
+  # host details.
   initial_password: !secret tang_initial_password
   key_lifetime: 1h
-  # Change this number (together with initial_password) to wipe the stored
-  # identity once. Leave it alone otherwise.
+  # To wipe the stored identity once, change this number in a build that sets
+  # initial_password. Keep the new number in later builds.
   reset_token: 0
   on_request:
     then:

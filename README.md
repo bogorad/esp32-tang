@@ -41,6 +41,9 @@ ESPHome external component `tang_server` in `components/tang_server/`.
   the Tang server in unattended mode. The test also proves that the root
   does not unlock when the server is down. It needs KVM and a TAP device
   (see `tests/luks/README.md`). It uses no Python and no NixOS test driver.
+- **Password mode can omit `initial_password` after provisioning** (PR #2 by
+  `@cherjr`). See [Provisioning and runtime images](#provisioning-and-runtime-images).
+- **MIT license**. See [LICENSE](LICENSE).
 
 ## What's new (2026-11-19)
 
@@ -179,24 +182,39 @@ later send SHA-256.
 
 ## Password mode
 
+### Provisioning and runtime images
+
 ```yaml
 tang_server:
   id: tang_component
-  initial_password: !secret tang_initial_password   # 1 to 128 bytes; optional after provisioning
+  initial_password: !secret tang_initial_password   # 1 to 128 bytes, for provisioning
   key_lifetime: 1h          # 64-bit; values above 49 days work
   reset_token: 0            # see below
 ```
 
-- On first boot the component creates an admin (signing) key and a Tang
-  exchange key. The exchange key is encrypted with a key from
-  `initial_password` using **PBKDF2-HMAC-SHA256, random 16-byte salt, 20000
-  iterations** (about 0.3 to 1 s on an ESP32; an estimate, not measured on
-  hardware). Both are stored in ESPHome preferences in a versioned record
-  (magic, version, length, SHA-256 checksum).
-- `initial_password` is only needed to create the record. Once the device
-  is provisioned you can build without it, so the password is not compiled
-  into the runtime firmware. Without a stored record and without
-  `initial_password` the server logs this, stays inactive and answers `503`.
+Provision a new device with a build that sets `initial_password`. On first boot
+the component creates an admin (signing) key and a Tang exchange key. The
+exchange key is encrypted with a key from the password using
+**PBKDF2-HMAC-SHA256, random 16-byte salt, 20000 iterations** (about 0.3 to 1 s
+on an ESP32, an estimate). Both keys are stored in ESPHome preferences in a
+versioned record (magic, version, length, SHA-256 checksum).
+
+Firmware for a first flash builds without `initial_password`. On a device
+with no stored record, the Tang server fails to start and answers `503` on
+every Tang path. Only the device log shows why.
+
+After provisioning, omit `initial_password` to leave the password out of the
+runtime image. After one OTA update, the previous image with the password can
+stay in the other OTA app slot until the next OTA update. To replace the old
+image, flash the runtime image twice by OTA. You can also erase the flash,
+provision over serial, and flash the runtime image over serial. Erasing the
+flash clears the stored Tang identity.
+
+Omitting the setting reduces password exposure in device flash. The password
+also remains in `secrets.yaml` and the ESPHome build folder on the build host.
+
+### Activation and storage
+
 - Flash is not encrypted by ESPHome preferences. Enable flash encryption if
   flash extraction is in your threat model.
 - The key is held in RAM after `POST /activate` and erased after
@@ -208,10 +226,11 @@ tang_server:
   first failure, doubling, at most 5 min (`429`). The counter lives in RAM.
 - A stored record that fails validation (corrupt, other format, older
   firmware) is never replaced. The server logs an error, stays inactive and
-  answers `503`. To start over, change `reset_token` (and keep
-  `initial_password` set). The record is wiped once when the configured token
-  differs from the stored one. Remove nothing afterwards: keep the new number.
-  If the token slot was lost too, erase the flash.
+  answers `503`. To start over, change `reset_token` in a build that sets
+  `initial_password`. The record is wiped once when the configured token
+  differs from the stored one. Keep the new token in later builds. You can
+  omit the password again once the new record is stored. If the token slot
+  was lost too, erase the flash.
 - Records from older firmware (single unsalted SHA-256 key derivation) do not
   decode and are never misread.
 - **Replay limit.** The activation JWE is encrypted to the admin key but has
@@ -231,6 +250,9 @@ curl http://<esp-ip>/adv
 ```
 
 ## HTTP endpoints
+
+The table assumes a ready server. A server that fails to start answers `503`
+on every Tang path.
 
 | Endpoint | Password mode | Unattended |
 |---|---|---|
@@ -342,3 +364,7 @@ Clevis encrypt/decrypt through `tests/tang_shim.cpp` (same seed after restart,
 - Tang reference implementation: https://github.com/latchset/tang
 - ESPHome external components: https://esphome.io/components/external_components/
 - ESPHome web server: https://esphome.io/components/web_server/
+
+## License
+
+MIT. See [LICENSE](LICENSE).

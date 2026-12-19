@@ -57,10 +57,17 @@ A thief who gets both, and a network where the server answers, can unlock.
 
 ### Password mode: threat model
 
+- Provision a new device with a build that sets `initial_password`. Firmware
+  builds without it. On a blank device, that firmware answers `503` on every
+  Tang path because the server fails to start. Only the device log shows why.
 - The exchange key is in flash, encrypted with a key made from
-  `initial_password` (PBKDF2-HMAC-SHA256, random salt). Flash extraction allows
-  an offline guess of the password, so use a long random password and enable
-  flash encryption if extraction is in scope.
+  the provisioning password (PBKDF2-HMAC-SHA256, random salt). Flash extraction
+  allows an offline guess of the password, so use a long random password and
+  enable flash encryption if extraction is in scope.
+- After provisioning, omit `initial_password` to reduce password exposure in
+  device flash. The previous image can stay in the other OTA app slot, and
+  the password stays in `secrets.yaml` and the ESPHome build folder on the
+  build host. See [Provisioning and runtime images](../README.md#provisioning-and-runtime-images).
 - While active, the key is in RAM. It is erased after `key_lifetime` (default
   1 h) or on `POST /deactivate`.
 - The activation message can be replayed by someone who captured it. They do
@@ -237,7 +244,7 @@ make test-esphome   # ESPHome config validation (needs esphome)
 | `401` on `/adv` or `/rec/<kid>` | `web_server` has `auth:` and ESPHome is older than 2026.3.0. Clevis cannot send credentials. Use ESPHome 2026.3.0 or later: the component then registers the Tang endpoints without `web_server` auth (`add_handler_without_auth()`). Restrict access to the device at the network level instead. |
 | `404` on `/adv/<thp>` | The thumbprint is not a key of this server (wrong or rotated key). `404` on `/rec/<kid>`: the key id is not active. Re-bind with `clevis luks regen`. |
 | `405` | Wrong HTTP method (for example `GET /deactivate`). |
-| `503` | The core did not start. Read the device log. In password mode this includes a stored record that fails validation; see `reset_token` in the README. |
+| `503` | The core did not start. Read the device log. In password mode, provision a blank device with a password build. If the stored record fails validation, see `reset_token` in the README. |
 | `429` | Too many wrong passwords. Wait for the back-off (at most 5 min). |
 | Trailing slash or `//adv` fails | Fixed. Paths are normalized before routing. Update the firmware. |
 | POST works with Clevis but not with `curl -d` | ESPHome consumes form-encoded bodies. Send `Content-Type: application/json`. |
