@@ -7,10 +7,30 @@ share one Tang core in `components/tang_server/` (also linked from `src/`):
 - Standalone ESP-IDF/Arduino firmware in `main/` and `standalone/`
   (password mode only; not compiled in this change, see Status).
 
+## What's new (2026-12-19)
+
+- **ESPHome 2026.12 and ESP-IDF 6.x support (mbedTLS 4.x)**. ESPHome 2026.12
+  builds ESP32 with ESP-IDF 6.1, which ships mbedTLS 4. mbedTLS 4 removed the
+  old random-number, SHA, GCM and ECDSA APIs from its public headers, so older
+  versions of this component do not compile there. On mbedTLS 4, `tang_crypto`
+  now uses the PSA Crypto API. The Tang `/rec` point multiply stays on
+  `mbedtls_ecp`, because PSA has no full point multiply; ESP-IDF 6 still
+  exposes it. The mbedTLS 2.x and 3.x paths are unchanged.
+- **Same keys after the update**. Seed-derived keys and thumbprints are the
+  same on mbedTLS 3 and 4. Existing Clevis bindings keep working.
+- **Deterministic ES256 signatures** (RFC 6979) on mbedTLS 4 when the build
+  enables them (ESP-IDF 6 does). The signature nonce then does not depend on
+  the random-number generator.
+- **GCM tag lengths on mbedTLS 4**: 4, 8 and 12 to 16 bytes, as PSA accepts.
+  Other lengths fail. Tang uses 16-byte tags.
+- **Host tests on mbedTLS 4**: set `MBEDTLS_PREFIX` to a TF-PSA-Crypto install
+  (see `tests/run.sh`). The tests pass on mbedTLS 3.6 and 4.1.
+- **Tested on hardware**: ESPHome 2026.12.1 on ESP32-C6 and on classic ESP32
+  (M5Stack Atom), unattended mode. After the update, `/adv` keys did not
+  change and bindings made before the update still decrypt.
+
 ## What's new (2026-11-19)
 
-- **mbedTLS 4.x support**. `tang_crypto` builds with the PSA Crypto API on
-  ESP-IDF 6.x and ESPHome 2026.12+. The 2.x and 3.x paths are unchanged.
 - **`signing_thumbprint` text sensor** (diagnostic): the SHA-256 thumbprint of
   the signing key, for Clevis bindings. Works in both modes.
 - **Tang endpoints bypass `web_server` auth** (ESPHome 2026.3.0 or later), so
