@@ -11,8 +11,11 @@
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
+        supportsLuksTest = system == "x86_64-linux";
         luks = import ./tests/luks { inherit nixpkgs system; };
+        luksBootstrapTools = with pkgs; [ bash coreutils iproute2 ripgrep util-linux ];
         luksTest = pkgs.writeShellScript "luks-test" ''
+          export PATH="${pkgs.lib.makeBinPath luksBootstrapTools}:${luks.host}/tools/bin:$PATH"
           exec ${pkgs.bash}/bin/bash ${self}/tests/luks/run.sh
         '';
       in
@@ -20,7 +23,7 @@
         devShells.default = pkgs.mkShell {
           name = "esp32-tang-dev";
 
-          packages = with pkgs; [
+          packages = (with pkgs; [
             clevis
             cmake
             curl
@@ -29,14 +32,14 @@
             jose
             jq
             mbedtls
-          ];
+          ]) ++ pkgs.lib.optionals supportsLuksTest (luksBootstrapTools ++ [ pkgs.firecracker pkgs.socat ]);
 
           MBEDTLS_PREFIX = "${pkgs.lib.getDev pkgs.mbedtls}";
           FORCE_COLOR = "1";
           LANG = "C.UTF-8";
           LC_ALL = "C.UTF-8";
         };
-      } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+      } // pkgs.lib.optionalAttrs supportsLuksTest {
         packages = {
           luks-host = luks.host;
           luks-vm = luks.vm;

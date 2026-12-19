@@ -18,15 +18,17 @@ defaults:
 env:
   # This nixpkgs revision provides mbedTLS 3.6.7.
   NIXPKGS: github:NixOS/nixpkgs/379dd002b492fa9f22837b9b251d9257d78f02b9
+  ESPHOME_PINNED_IMAGE: ghcr.io/esphome/esphome@sha256:9eaa10a0d3995ed5b2d5e019118e2ad6628d3c4e433c827092a3133ccfc8c2ea # 2026.12.1
 
 jobs:
   host-tests-mbedtls3:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5.0.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@v31.10.0
+      - uses: cachix/install-nix-action@19effe9fe722874e6d46dd7182e4b8b7a43c4a99 # v31.10.0
       - name: Run host tests
         run: |
           nix registry add nixpkgs "$NIXPKGS" || exit 1
@@ -34,14 +36,15 @@ jobs:
 
   host-tests-mbedtls4:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       MBEDTLS_VERSION: '4.1.1'
     steps:
-      - uses: actions/checkout@v5.0.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@v31.10.0
-      - uses: actions/cache@v5.0.3
+      - uses: cachix/install-nix-action@19effe9fe722874e6d46dd7182e4b8b7a43c4a99 # v31.10.0
+      - uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
         id: mbedtls
         with:
           path: ${{ runner.temp }}/mbedtls-${{ env.MBEDTLS_VERSION }}
@@ -56,11 +59,12 @@ jobs:
 
   luks-boot:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5.0.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@v31.10.0
+      - uses: cachix/install-nix-action@19effe9fe722874e6d46dd7182e4b8b7a43c4a99 # v31.10.0
       - name: Enable KVM and configure the TAP device
         run: |
           sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null <<'EOF' || exit 1
@@ -78,26 +82,30 @@ jobs:
         run: nix shell --no-update-lock-file "$NIXPKGS#ripgrep" -c bash tests/luks/run.sh
       - name: Upload LUKS logs
         if: failure()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: luks-boot-logs
           path: ${{ runner.temp }}/luks-test/last-run/
 
   esphome-config:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5.0.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
       - name: Validate component configs
         run: |
           docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \
             --volume "$PWD:/config:ro" --entrypoint bash \
-            ghcr.io/esphome/esphome:2026.12.1 tests/esphome_config.sh
+            "$ESPHOME_PINNED_IMAGE" tests/esphome_config.sh
 
   esphome-compile:
     name: esphome-compile (${{ matrix.target.board }}, ${{ matrix.version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Use latest to detect upstream changes without blocking the pinned builds.
+    continue-on-error: ${{ matrix.version == 'latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -108,26 +116,29 @@ jobs:
           - board: m5stack-atom
             variant: esp32
     env:
-      ESPHOME_IMAGE: ghcr.io/esphome/esphome:${{ matrix.version }}
       BOARD: ${{ matrix.target.board }}
       VARIANT: ${{ matrix.target.variant }}
     steps:
-      - uses: actions/checkout@v5.0.0
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
       - name: Pull ESPHome image
         id: image
+        env:
+          ESPHOME_IMAGE: ${{ matrix.version == 'latest' && 'ghcr.io/esphome/esphome:latest' || env.ESPHOME_PINNED_IMAGE }}
         run: |
           docker pull "$ESPHOME_IMAGE" || exit 1
           image_id=$(docker image inspect --format '{{.Id}}' "$ESPHOME_IMAGE") || exit 1
           printf 'id=%s\n' "$image_id" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v5.0.3
+      - uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
         with:
           path: |
             ${{ runner.temp }}/esphome-cache/platformio
             ${{ runner.temp }}/esphome-cache/idf
           key: esphome-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target.board }}-${{ steps.image.outputs.id }}
       - name: Compile unattended firmware
+        env:
+          ESPHOME_IMAGE: ${{ steps.image.outputs.id }}
         run: |
           bash tests/ci/prepare-esphome.sh "$RUNNER_TEMP/esphome-config" || exit 1
           mkdir -p "$RUNNER_TEMP/esphome-cache" || exit 1

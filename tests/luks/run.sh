@@ -6,6 +6,17 @@ fail() {
   exit 1
 }
 
+require_tools() {
+  local tool
+  local missing=()
+  for tool; do
+    command -v "$tool" >/dev/null || missing+=("$tool")
+  done
+  if (( ${#missing[@]} )); then
+    fail "Missing tools: ${missing[*]}."
+  fi
+}
+
 stop_child() {
   local pid=$1 target=$1 attempt
   [[ -n "$pid" ]] || return 0
@@ -30,10 +41,9 @@ cleanup() {
   exit "$status"
 }
 
-run_logged() {
-  local log=$1 status=0
-  shift
-  setsid "$@" </dev/null >"$logs/$log" 2>&1 &
+run_build() {
+  local status=0
+  setsid "$@" </dev/null &
   job_pid=$!
   wait "$job_pid" || status=$?
   job_pid=
@@ -53,12 +63,12 @@ wait_log() {
 }
 
 start_vm() {
-  local phase=$1
-  shift
-  jq -n "$@" '{
-    "boot-source": {kernel_image_path: "vm/kernel", initrd_path: $initrd, boot_args: $args},
+  local phase=$1 initrd=$2 args=$3 vm_tap=$4
+  shift 4
+  jq -n --arg kernel "$vm/kernel" --arg initrd "$initrd" --arg args "$args" --arg tap "$vm_tap" '{
+    "boot-source": {kernel_image_path: $kernel, initrd_path: $initrd, boot_args: $args},
     "machine-config": {vcpu_count: 2, mem_size_mib: 1536},
-    drives: ($disks | to_entries | map({
+    drives: ($ARGS.positional | to_entries | map({
       drive_id: ("disk" + (.key | tostring)),
       path_on_host: .value,
       is_root_device: false,
@@ -67,7 +77,7 @@ start_vm() {
     "network-interfaces": (if $tap == "" then [] else [{
       iface_id: "eth0", host_dev_name: $tap, guest_mac: "02:00:00:00:00:02"
     }] end)
-  }' >"$phase.json" || fail "Cannot create the $phase VM config."
+  }' --args "$@" >"$phase.json" || fail "Cannot create the $phase VM config."
   firecracker --id "luks-test-$phase" --no-api --config-file "$phase.json" \
     </dev/null >"$logs/$phase.serial.log" 2>&1 &
   vm_pid=$!
@@ -84,6 +94,7 @@ tap_setup() {
 
 SECONDS=0
 umask 077
+require_tools bash chmod cp dirname flock id ip mkdir mktemp nix nproc od readlink realpath rg rm setsid sleep stat truncate
 tap=${LUKS_TEST_TAP:-fctang0}
 host_address=${LUKS_TEST_HOST_ADDR:-172.31.250.1/30}
 guest_address=${LUKS_TEST_GUEST_ADDR:-172.31.250.2/30}
@@ -94,7 +105,6 @@ cidr_pattern='^([0-9]{1,3}\.){3}[0-9]{1,3}/([1-9]|[12][0-9]|3[0-2])$'
   || fail 'Set host and guest addresses in IPv4 CIDR form.'
 [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] || fail 'Firecracker needs read/write access to /dev/kvm.'
 [[ -c /dev/net/tun && -r /dev/net/tun && -w /dev/net/tun ]] || fail 'Need read/write access to /dev/net/tun.'
-command -v ip >/dev/null || fail 'Install iproute2 to check the TAP device.'
 tap_sys="/sys/class/net/$tap"
 [[ -r "$tap_sys/tun_flags" && -r "$tap_sys/owner" && -r "$tap_sys/flags" ]] || tap_setup
 (( $(<"$tap_sys/tun_flags") & 2 && $(<"$tap_sys/flags") & 1 )) || tap_setup
@@ -102,14 +112,16 @@ tap_sys="/sys/class/net/$tap"
 tap_addresses=$(ip -4 -o addr show dev "$tap") || tap_setup
 [[ "$tap_addresses" == *" inet $host_address "* ]] || tap_setup
 
+lock="${XDG_RUNTIME_DIR:-/tmp}/esp32-tang-luks-$tap.lock"
+exec {lock_fd}>>"$lock" || fail "Cannot open TAP lock: $lock."
+flock -n "$lock_fd" || fail "Cannot lock TAP $tap: $lock."
+
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || fail 'Cannot locate the test.'
 repo=$(cd -- "$here/../.." && pwd -P) || fail 'Cannot locate the repository.'
-scratch=${LUKS_TEST_SCRATCH:-"$HOME/tmp/cxsl-luks-test"}
+scratch=${LUKS_TEST_SCRATCH:-"${TMPDIR:-/tmp}/esp32-tang-luks-$tap"}
 scratch=$(realpath -m -- "$scratch") || fail 'Cannot locate scratch directory.'
 [[ "$scratch" != "$repo" && "$scratch" != "$repo/"* ]] || fail 'Use scratch space outside the worktree.'
 mkdir -p -- "$scratch/tmp" || fail 'Cannot create scratch directory.'
-exec {lock_fd}<"$scratch" || fail 'Cannot open scratch directory.'
-flock -n "$lock_fd" || fail 'Scratch directory is in use.'
 logs="$scratch/last-run"
 rm -rf -- "$logs" || fail 'Cannot remove old logs.'
 mkdir -- "$logs" || fail 'Cannot create log directory.'
@@ -123,15 +135,19 @@ export TMPDIR="$work/tmp"
 mkdir -- "$TMPDIR" || fail 'Cannot create the per-run TMPDIR.'
 
 printf 'Build the host tools and unattended Tang shim.\n'
-nix_build=(nix build --no-update-lock-file --impure --file "$here/default.nix")
-run_logged host-build.log "${nix_build[@]}" --out-link host host || fail 'Host tool build failed.'
-export PATH="$work/host/tools/bin:$PATH"
-run_logged shim-configure.log cmake -S "$repo/tests" -B shim-build \
-  -DCMAKE_BUILD_TYPE=Debug -DCMAKE_PREFIX_PATH="$work/host/mbedtls" \
+nix_build=(nix build --no-update-lock-file --no-link --print-out-paths --impure --file "$here/default.nix")
+run_build "${nix_build[@]}" host >host.path 2>"$logs/host-build.log" || fail 'Host tool build failed.'
+IFS= read -r host <host.path && [[ -d "$host/tools/bin" && -d "$host/mbedtls" ]] \
+  || fail 'Cannot locate the built host tools.'
+export PATH="$host/tools/bin:$PATH"
+require_tools c++ clevis cmake curl firecracker jose jq make socat
+run_build cmake -S "$repo/tests" -B shim-build \
+  -DCMAKE_BUILD_TYPE=Debug -DCMAKE_PREFIX_PATH="$host/mbedtls" >"$logs/shim-configure.log" 2>&1 \
   || fail 'Tang shim configuration failed.'
-run_logged shim-build.log cmake --build shim-build --target tang_shim --parallel "$(nproc)" \
+run_build cmake --build shim-build --target tang_shim --parallel "$(nproc)" >"$logs/shim-build.log" 2>&1 \
   || fail 'Tang shim build failed.'
-seed=51dd8d8a8024b42b6c4887d243a90bb8e2d27f238fe7f3b3e40da3ac4999047f
+[[ -x shim-build/tang_shim ]] || fail 'Missing built tool: tang_shim.'
+seed=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
 shim-build/tang_shim --seed "$seed" >"$logs/shim.log" 2>&1 &
 shim_pid=$!
 wait_log "$logs/shim.log" '^PORT [0-9]+$' "$shim_pid" 10
@@ -145,7 +161,10 @@ listen_line=$(rg -m1 'listening on .*:[0-9]+$' "$logs/relay.log") || fail 'Canno
 url="http://$host_ip:${listen_line##*:}"
 
 printf 'Build the VM and bind the LUKS key.\n'
-run_logged vm-build.log "${nix_build[@]}" --argstr guestAddress "$guest_address" --out-link vm vm || fail 'VM build failed.'
+run_build "${nix_build[@]}" --argstr guestAddress "$guest_address" vm >vm.path 2>"$logs/vm-build.log" \
+  || fail 'VM build failed.'
+IFS= read -r vm <vm.path && [[ -d "$vm" ]] || fail 'Cannot locate the built VM.'
+[[ -x "$vm/client/append-initrd-secrets" ]] || fail 'Missing VM tool: append-initrd-secrets.'
 curl --noproxy '*' -fsS --max-time 10 "$url/adv" > adv.jws \
   || fail 'Cannot fetch the Tang advertisement.'
 jq -ej '.payload' adv.jws > adv.payload || fail 'Cannot read the Tang advertisement payload.'
@@ -163,17 +182,17 @@ unset key
 clevis encrypt tang "$pin" < key.disk > cryptroot.jwe 2>"$logs/bind.log" \
   || fail 'Cannot bind the LUKS key with Clevis.'
 truncate -s 512 key.disk || fail 'Cannot pad the installer key disk.'
-cp -- vm/client/initrd client.initrd || fail 'Cannot copy the client initrd.'
+cp -- "$vm/client/initrd" client.initrd || fail 'Cannot copy the client initrd.'
 chmod u+w client.initrd || fail 'Cannot make the initrd writable.'
-vm/client/append-initrd-secrets client.initrd \
+"$vm/client/append-initrd-secrets" client.initrd \
   || fail 'Cannot add the JWE to the client initrd.'
-image_bytes=$(stat -Lc %s vm/rootImage) || fail 'Cannot measure the root file system image.'
+image_bytes=$(stat -Lc %s "$vm/rootImage") || fail 'Cannot measure the root file system image.'
 truncate -s "$((image_bytes + 32 * 1024 * 1024))" root.luks || fail 'Cannot create the LUKS disk.'
 
 printf 'Format LUKS and install the root file system in the guest.\n'
-start_vm install --arg tap '' --arg initrd vm/installerInitrd \
-  --arg args 'console=ttyS0 reboot=k panic=1 rd.systemd.unit=luks-test-install.target' \
-  --argjson disks '["root.luks", "vm/rootImage", "key.disk"]'
+start_vm install "$vm/installerInitrd" \
+  'console=ttyS0 reboot=k panic=1 rd.systemd.unit=luks-test-install.target' '' \
+  root.luks "$vm/rootImage" key.disk
 wait_log "$logs/install.serial.log" 'LUKS-INSTALL-OK' "$vm_pid" 300
 deadline=$((SECONDS + 30))
 while kill -0 "$vm_pid" 2>/dev/null; do
@@ -184,13 +203,12 @@ wait "$vm_pid" || fail 'Installer Firecracker failed.'
 vm_pid=
 rm -- key.disk || fail 'Cannot remove installer key disk.'
 
-client=$(readlink -f vm/client) || fail 'Cannot locate the NixOS system closure.'
-boot_args=(--arg tap "$tap" --arg initrd client.initrd
-  --arg args "$(<vm/client/kernel-params) reboot=k panic=1 init=$client/init")
+client=$(readlink -f "$vm/client") || fail 'Cannot locate the NixOS system closure.'
+boot_args="$(<"$vm/client/kernel-params") reboot=k panic=1 init=$client/init"
 
 printf 'Boot with Tang online.\n'
 cp --reflink=auto -- root.luks online.luks || fail 'Cannot copy the installed disk.'
-start_vm online "${boot_args[@]}" --argjson disks '["online.luks"]'
+start_vm online client.initrd "$boot_args" "$tap" online.luks
 wait_log "$logs/online.serial.log" 'LUKS-TANG-OK' "$vm_pid" 180
 rg -q 'POST /rec/.* -> 200$' "$logs/shim.log" || fail 'No successful Tang recovery request.'
 stop_child "$vm_pid"
@@ -201,7 +219,7 @@ stop_child "$shim_pid"
 shim_pid=
 stop_child "$relay_pid" group
 relay_pid=
-start_vm offline "${boot_args[@]}" --argjson disks '["root.luks"]'
+start_vm offline client.initrd "$boot_args" "$tap" root.luks
 wait_log "$logs/offline.serial.log" 'Please enter passphrase.*cryptroot|LUKS-TANG-OK' "$vm_pid" 180
 deadline=$((SECONDS + 10))
 while (( SECONDS < deadline )); do

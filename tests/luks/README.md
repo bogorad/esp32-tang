@@ -10,8 +10,10 @@ driver does not enter the passphrase.
 
 ## Host setup
 
-Use an x86-64 Linux host with Nix (flakes enabled), Bash, iproute2, ripgrep,
-util-linux, and read/write access to `/dev/kvm` and `/dev/net/tun`.
+Use an x86-64 Linux host with Nix (flakes enabled) and read/write access to
+`/dev/kvm` and `/dev/net/tun`. The flake app and development shell supply
+Bash, coreutils, iproute2, ripgrep, and util-linux. Install these tools on the
+host if you run the driver directly outside the development shell.
 Firecracker needs KVM; there is no software emulation fallback.
 
 Create a persistent TAP once. Run these commands as root; replace `TEST_USER`
@@ -40,9 +42,11 @@ You can also run `tests/luks/run.sh` directly.
 - `LUKS_TEST_HOST_ADDR`: host TAP address with prefix, default `172.31.250.1/30`.
 - `LUKS_TEST_GUEST_ADDR`: guest address with prefix, default `172.31.250.2/30`.
 - `LUKS_TEST_SCRATCH`: dedicated scratch directory outside the worktree, default
-  `$HOME/tmp/cxsl-luks-test`. Logs in `last-run/` replace logs from the previous
-  run. The driver removes per-run files in `tmp/`, including disks and Nix
-  output links.
+  `${TMPDIR:-/tmp}/esp32-tang-luks-<tap>`. Logs in `last-run/` replace logs from
+  the previous run. The driver removes per-run files in `tmp/`, including disks.
+
+The driver locks the TAP with `${XDG_RUNTIME_DIR:-/tmp}/esp32-tang-luks-<tap>.lock`.
+Use a dedicated scratch directory for each TAP when you run tests in parallel.
 
 ## How it works
 
