@@ -84,11 +84,11 @@ start_vm() {
 }
 
 tap_setup() {
-  printf 'One-time setup as root (outside this driver):\n' >&2
-  printf '  ip tuntap add dev %q mode tap user %q\n' "$tap" "$(id -un)" >&2
-  printf '  ip addr add %q dev %q\n' "$host_address" "$tap" >&2
-  printf '  ip link set %q up\n' "$tap" >&2
-  printf 'Allow input from %s to the host TCP listener in the host firewall.\n' "$tap" >&2
+  printf 'Run just tap-up from the repository root as the test user.\n' >&2
+  printf 'If Just is unavailable, run the next line as root.\n' >&2
+  printf '  ip tuntap add dev %q mode tap user %q && ip addr add %q dev %q && ip link set %q up\n' \
+    "$tap" "$(id -un)" "$host_address" "$tap" "$tap" >&2
+  printf 'For manual setup, allow input from %s in the host firewall.\n' "$tap" >&2
   fail 'The TAP device must be up, have the host address, and belong to this user.'
 }
 
