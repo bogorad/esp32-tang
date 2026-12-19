@@ -182,7 +182,7 @@ later send SHA-256.
 ```yaml
 tang_server:
   id: tang_component
-  initial_password: !secret tang_initial_password   # 1 to 128 bytes
+  initial_password: !secret tang_initial_password   # 1 to 128 bytes; optional after provisioning
   key_lifetime: 1h          # 64-bit; values above 49 days work
   reset_token: 0            # see below
 ```
@@ -193,6 +193,10 @@ tang_server:
   iterations** (about 0.3 to 1 s on an ESP32; an estimate, not measured on
   hardware). Both are stored in ESPHome preferences in a versioned record
   (magic, version, length, SHA-256 checksum).
+- `initial_password` is only needed to create the record. Once the device
+  is provisioned you can build without it, so the password is not compiled
+  into the runtime firmware. Without a stored record and without
+  `initial_password` the server logs this, stays inactive and answers `503`.
 - Flash is not encrypted by ESPHome preferences. Enable flash encryption if
   flash extraction is in your threat model.
 - The key is held in RAM after `POST /activate` and erased after

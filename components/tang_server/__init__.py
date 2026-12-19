@@ -97,12 +97,9 @@ def _validate_modes(config):
                 )
             seen.add(old.lower())
     else:
-        if CONF_INITIAL_PASSWORD not in config:
-            raise cv.Invalid(
-                f"'{CONF_INITIAL_PASSWORD}' is required unless "
-                f"'{CONF_UNATTENDED}: true'",
-                path=[CONF_INITIAL_PASSWORD],
-            )
+        # initial_password may be omitted once the device holds a valid record:
+        # the core then reads the stored record and, with no record, stays
+        # inactive. Leaving it out keeps the password out of runtime images.
         for forbidden in (CONF_SEED, CONF_OLD_SEEDS):
             if forbidden in config:
                 raise cv.Invalid(
@@ -144,7 +141,8 @@ async def to_code(config):
         for old in config.get(CONF_OLD_SEEDS, []):
             cg.add(var.add_old_seed(old))
     else:
-        cg.add(var.set_initial_password(config[CONF_INITIAL_PASSWORD]))
+        if CONF_INITIAL_PASSWORD in config:
+            cg.add(var.set_initial_password(config[CONF_INITIAL_PASSWORD]))
         lifetime = config.get(
             CONF_KEY_LIFETIME, cv.positive_time_period_milliseconds(DEFAULT_KEY_LIFETIME)
         )

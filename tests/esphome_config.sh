@@ -95,7 +95,7 @@ case_run unattended_rejects_password fail "'initial_password' is not used" "  un
 case_run unattended_rejects_lifetime fail "'key_lifetime' is not used" "  unattended: true
   seed: \"$good_seed\"
   key_lifetime: 1h"
-case_run password_needs_password fail "'initial_password' is required" "  unattended: false"
+case_run password_without_password_ok ok "" "  unattended: false"
 case_run seed_needs_unattended fail "needs 'unattended: true'" "  initial_password: \"pw\"
   seed: \"$good_seed\""
 case_run old_seeds_needs_unattended fail "needs 'unattended: true'" "  initial_password: \"pw\"
