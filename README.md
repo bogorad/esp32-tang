@@ -24,7 +24,23 @@ ESPHome external component `tang_server` in `components/tang_server/`.
 - **Tested on hardware**: ESPHome 2026.12.1 on ESP32-C6 and on classic ESP32
   (M5Stack Atom), unattended mode. After the update, `/adv` keys did not
   change and bindings made before the update still decrypt.
-- The standalone ESP-IDF/Arduino firmware was removed. Use the ESPHome component.
+- **Standalone firmware removed**. The ESP-IDF/Arduino firmware (`main/`,
+  `standalone/`, `src/`, the ESP-IDF project files and the `idf.py` targets)
+  is gone. The ESPHome component is the only firmware path.
+- **No Python, except what ESPHome requires**. ESPHome loads an external
+  component only from Python, so the 4 component files `__init__.py`,
+  `sensor.py`, `text_sensor.py` and `binary_sensor.py` stay. Each is marked
+  as an accepted evil. See [Python (accepted evil)](#python-accepted-evil).
+- **CI on GitHub Actions**: host tests on mbedTLS 3 and 4.1.1, the ESPHome
+  config test, and an ESPHome compile for ESP32-C6 and classic ESP32 on
+  ESPHome 2026.12.1 and `latest`. A weekly run shows a new ESPHome release
+  that breaks the build. The `latest` build does not block.
+- **LUKS boot test** (`tests/luks/`, `make test-luks`,
+  `nix run .#luks-test`): a NixOS microVM under Firecracker boots with a
+  LUKS root and systemd initrd. `boot.initrd.clevis` unlocks it through
+  the Tang server in unattended mode. The test also proves that the root
+  does not unlock when the server is down. It needs KVM and a TAP device
+  (see `tests/luks/README.md`). It uses no Python and no NixOS test driver.
 
 ## What's new (2026-11-19)
 
