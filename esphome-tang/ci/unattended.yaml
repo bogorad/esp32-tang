@@ -1,0 +1,11 @@
+packages:
+  unattended: !include ../esp32tang-unattended.yaml
+
+substitutions:
+  tang_source:
+    type: local
+    path: ../../components
+
+esp32:
+  board: ${ci_board}
+  variant: ${ci_variant}

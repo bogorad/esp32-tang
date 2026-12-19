@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '23 5 * * 1'
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash {0}
+
+env:
+  # This nixpkgs revision provides mbedTLS 3.6.7.
+  NIXPKGS: github:NixOS/nixpkgs/379dd002b492fa9f22837b9b251d9257d78f02b9
+
+jobs:
+  host-tests-mbedtls3:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5.0.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31.10.0
+      - name: Run host tests
+        run: |
+          nix registry add nixpkgs "$NIXPKGS" || exit 1
+          bash tests/run.sh
+
+  host-tests-mbedtls4:
+    runs-on: ubuntu-latest
+    env:
+      MBEDTLS_VERSION: '4.1.1'
+    steps:
+      - uses: actions/checkout@v5.0.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31.10.0
+      - uses: actions/cache@v5.0.3
+        id: mbedtls
+        with:
+          path: ${{ runner.temp }}/mbedtls-${{ env.MBEDTLS_VERSION }}
+          key: mbedtls-${{ env.MBEDTLS_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/ci/build-mbedtls4.sh') }}
+      - name: Build mbedTLS
+        if: steps.mbedtls.outputs.cache-hit != 'true'
+        run: bash tests/ci/build-mbedtls4.sh "$MBEDTLS_VERSION" "$RUNNER_TEMP/mbedtls-$MBEDTLS_VERSION"
+      - name: Run host tests
+        run: |
+          nix registry add nixpkgs "$NIXPKGS" || exit 1
+          MBEDTLS_PREFIX="$RUNNER_TEMP/mbedtls-$MBEDTLS_VERSION" bash tests/run.sh
+
+  esphome-config:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5.0.0
+        with:
+          persist-credentials: false
+      - name: Validate component configs
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" --env HOME=/tmp \
+            --volume "$PWD:/config:ro" --entrypoint bash \
+            ghcr.io/esphome/esphome:2026.12.1 tests/esphome_config.sh
+
+  esphome-compile:
+    name: esphome-compile (${{ matrix.target.board }}, ${{ matrix.version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['2026.12.1', latest]
+        target:
+          - board: esp32-c6-devkitm-1
+            variant: esp32c6
+          - board: m5stack-atom
+            variant: esp32
+    env:
+      ESPHOME_IMAGE: ghcr.io/esphome/esphome:${{ matrix.version }}
+      BOARD: ${{ matrix.target.board }}
+      VARIANT: ${{ matrix.target.variant }}
+    steps:
+      - uses: actions/checkout@v5.0.0
+        with:
+          persist-credentials: false
+      - name: Pull ESPHome image
+        id: image
+        run: |
+          docker pull "$ESPHOME_IMAGE" || exit 1
+          image_id=$(docker image inspect --format '{{.Id}}' "$ESPHOME_IMAGE") || exit 1
+          printf 'id=%s\n' "$image_id" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v5.0.3
+        with:
+          path: |
+            ${{ runner.temp }}/esphome-cache/platformio
+            ${{ runner.temp }}/esphome-cache/idf
+          key: esphome-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target.board }}-${{ steps.image.outputs.id }}
+      - name: Compile unattended firmware
+        run: |
+          bash tests/ci/prepare-esphome.sh "$RUNNER_TEMP/esphome-config" || exit 1
+          mkdir -p "$RUNNER_TEMP/esphome-cache" || exit 1
+          docker run --rm --user "$(id -u):$(id -g)" --env HOME=/config \
+            --volume "$RUNNER_TEMP/esphome-config:/config" \
+            --volume "$PWD/components:/config/components:ro" \
+            --volume "$RUNNER_TEMP/esphome-cache:/cache" \
+            "$ESPHOME_IMAGE" -s ci_board "$BOARD" -s ci_variant "$VARIANT" \
+            compile esphome-tang/ci/unattended.yaml
