@@ -1,13 +1,7 @@
 # ESPHome Tang Demo
 
-This directory contains the ESPHome-facing demo assets for this fork.
-
-Upstream `upstream/main` is the original ESP32 Tang firmware. The current tree
-adds an ESPHome external component, a shared Tang core, signed advertisements,
-`/rec/{kid}` recovery routing, an unattended mode (seed-derived keys, no
-activation step), password-mode hardening, Docker-based ESPHome compilation, and a small
-Clevis round-trip demo. Those demo-specific files are kept here so the repo
-root stays focused on the shared firmware and component source.
+This directory contains ESPHome examples, a Docker compile script, and a Clevis
+round-trip demo. The component source is in `../components/tang_server/`.
 
 ## Files
 
@@ -32,9 +26,14 @@ docker compose -f esphome-tang/docker-compose.yml run --rm esphome
 ```
 
 The compose file mounts the repo at `/work` and runs
-`/work/esphome-tang/esphome-compile.sh` (password-mode example). Pass
-`tang_server_unattended.yaml` as the argument to compile the unattended one. The script copies the local component
-sources into a temporary ESPHome project and writes compile-only secrets there.
+`/work/esphome-tang/esphome-compile.sh` (password-mode example). The script copies
+the local component into a temporary ESPHome project and writes compile-only
+secrets there. Pass `tang_server_unattended.yaml` to compile the unattended example.
+
+```bash
+docker compose -f esphome-tang/docker-compose.yml run --rm esphome \
+  /work/esphome-tang/esphome-compile.sh tang_server_unattended.yaml
+```
 
 ## Live Clevis Demo
 

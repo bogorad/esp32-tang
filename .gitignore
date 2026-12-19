@@ -43,13 +43,6 @@
 # direnv
 .direnv
 
-# gitignore template for esp-idf, the official development framework for ESP32
-# https://github.com/espressif/esp-idf
-build/
-sdkconfig
-sdkconfig.old
-
-managed_components/
 .cache/
 
 # Cryptographic files
@@ -62,6 +55,7 @@ managed_components/
 .beads-credential-key
 
 esphome/
+.esphome/
 .codex/
 .direnv/
 

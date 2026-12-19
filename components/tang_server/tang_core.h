@@ -39,8 +39,6 @@ class TangServerCore {
   // Returns false (and logs an error) if the server cannot run. A false return
   // leaves the server inactive; it never silently falls back.
   bool setup(const TangConfig &config);
-  // Convenience for the standalone build: password mode, defaults.
-  bool setup(const char *initial_password);
 
   // Call from the main loop. Returns true if the key expired during this call.
   bool loop();
