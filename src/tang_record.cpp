@@ -1,1 +1,0 @@
-../components/tang_server/tang_record.cpp

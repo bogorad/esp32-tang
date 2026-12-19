@@ -1,5 +1,5 @@
-# Host-side tests for the shared Tang core. Not part of the ESP-IDF or ESPHome
-# builds. Run with `make test` from the repository root (see tests/run.sh).
+# Host-side tests for the shared Tang core. Run with `make test` from the
+# repository root (see tests/run.sh).
 cmake_minimum_required(VERSION 3.16)
 project(esp32_tang_host_tests CXX)
 

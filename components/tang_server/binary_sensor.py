@@ -1,3 +1,9 @@
+# ACCEPTED EVIL: Python is not wanted in this repository.
+# ESPHome loads an external component only from Python files
+# (schema and code generation). There is no Bash or Go option.
+# Keep this file minimal. Put no logic here that C++ can do.
+# Do not add other Python files to this repository.
+
 import esphome.codegen as cg
 from esphome.components import binary_sensor
 import esphome.config_validation as cv

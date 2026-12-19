@@ -1,11 +1,7 @@
 # ESP32 Tang Server
 
-Tang server (Clevis network unlock for LUKS) for ESP32. Two build surfaces
-share one Tang core in `components/tang_server/` (also linked from `src/`):
-
-- ESPHome external component `tang_server` (the maintained path).
-- Standalone ESP-IDF/Arduino firmware in `main/` and `standalone/`
-  (password mode only; not compiled in this change, see Status).
+Tang server (Clevis network unlock for LUKS) for ESP32, built as the
+ESPHome external component `tang_server` in `components/tang_server/`.
 
 ## What's new (2026-12-19)
 
@@ -28,6 +24,7 @@ share one Tang core in `components/tang_server/` (also linked from `src/`):
 - **Tested on hardware**: ESPHome 2026.12.1 on ESP32-C6 and on classic ESP32
   (M5Stack Atom), unattended mode. After the update, `/adv` keys did not
   change and bindings made before the update still decrypt.
+- The standalone ESP-IDF/Arduino firmware was removed. Use the ESPHome component.
 
 ## What's new (2026-11-19)
 
@@ -70,8 +67,8 @@ Experimental. Verified on a host (see Tests): the core against mbedTLS 3.x,
 `jose`, and a real Clevis encrypt/decrypt round trip. Verified on hardware:
 ESP32-C6 (M5Stack NanoC6) and classic ESP32 (M5Stack Atom), ESPHome 2026.9.1,
 ESP-IDF framework. On the C6 with Bluetooth proxy and web server the app used
-about 87% of a 1.75 MB app partition. The standalone firmware was not rebuilt
-for this release. Do a live Clevis test on your device before you rely on it.
+about 87% of a 1.75 MB app partition. Do a live Clevis test on your device
+before you rely on it.
 
 ## Two modes
 
@@ -289,6 +286,13 @@ docker compose -f esphome-tang/docker-compose.yml run --rm esphome   # password 
 
 or with Nix: `WORK_ROOT=$PWD nix shell nixpkgs#esphome -c bash esphome-tang/esphome-compile.sh tang_server_unattended.yaml`.
 
+### Python (accepted evil)
+
+ESPHome loads external component schemas and code generation only from Python
+files. ESPHome has no Bash or Go option for this. The only Python files in this
+repository are `__init__.py`, `sensor.py`, `text_sensor.py`, and `binary_sensor.py`
+in `components/tang_server/`. Keep them minimal and put logic in C++ when possible.
+
 ## Tests
 
 ```bash
@@ -312,18 +316,6 @@ independent `jose jwk exc`, invalid client points, deactivate with a wrong
 password, corrupt and foreign records, reset token, body buffer reset, and
 Clevis encrypt/decrypt through `tests/tang_shim.cpp` (same seed after restart,
 `old_seeds` rotation).
-
-## Standalone build
-
-```bash
-make build
-```
-
-The standalone firmware owns its Wi-Fi setup, serial `NUKE` wipe, Arduino
-`WebServer` and `/reboot`. It runs password mode only. Its EEPROM layout
-changed with this version: an old EEPROM image is reported as an unrecognized
-record and not used. Wipe it with `NUKE` on the serial console to start over.
-The standalone sources were updated but not compiled in this change.
 
 ## References
 

@@ -557,12 +557,6 @@ TangResponse TangServerCore::fail_json(int status, const char *error,
                                    "\",\"message\":\"" + message + "\"}");
 }
 
-bool TangServerCore::setup(const char *initial_password) {
-  TangConfig config;
-  config.initial_password = initial_password;
-  return setup(config);
-}
-
 bool TangServerCore::setup(const TangConfig &config) {
   if (clock_ == nullptr || logger_ == nullptr) {
     return false;

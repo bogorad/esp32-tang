@@ -9,21 +9,13 @@ operations.
 
 ## Repository Boundaries
 
-```text
-src/                    shared Tang protocol, crypto, and storage interfaces
-standalone/             Arduino lifecycle, WebServer adapter, Wi-Fi, serial
-components/tang_server  ESPHome schema, Component wrapper, AsyncWebHandler adapter
-main/                   standalone entry point glue
-```
-
-`main/` depends on `standalone/`. `standalone/` depends on `src/`.
-`components/tang_server/` depends on `src/`.
-
-`src/` must not depend on `main/`, `standalone/`, or `components/tang_server/`.
+`components/tang_server/` contains the shared Tang core and the ESPHome
+component. The ESPHome adapter and host tests both use the same core.
+`tang_server.*` and `tang_http_handler.*` implement the ESPHome adapter.
 
 ## Shared Core Rules
 
-Keep shared Tang behavior in `src/`:
+The core files under `components/tang_server/` own this behavior.
 
 - activation and deactivation state
 - key lifetime handling
@@ -35,32 +27,12 @@ Keep shared Tang behavior in `src/`:
 Shared code should use small interfaces for external services, such as storage,
 time, logging, request, and response types. It should not own platform globals.
 
-Forbidden in `src/`:
+Core files must compile without ESPHome headers. Keep platform lifecycle,
+transport, and storage implementation details in the adapter.
 
-- ESPHome headers
-- Arduino `WebServer` headers
-- standalone Wi-Fi setup
-- serial command handling
-- ESP-IDF or Arduino task bootstrap code
-- EEPROM layout constants for a specific backend
-- broad `#ifdef ESPHOME` protocol branches
-
-If shared code needs platform data, add or reuse a narrow interface. Do not add
-platform includes to the shared core.
+If shared code needs platform data, add or reuse a narrow interface.
 
 ## Adapter Rules
-
-Adapters own platform integration only. They should not fork Tang protocol
-logic.
-
-The standalone adapter owns:
-
-- Arduino `setup()` and `loop()`
-- `WebServer` routing and response sending
-- standalone Wi-Fi AP/STA fallback
-- serial commands, including local wipe commands
-- ESP-IDF and Arduino task bridge code
-- EEPROM-backed storage implementation
 
 The ESPHome adapter owns:
 
@@ -71,25 +43,9 @@ The ESPHome adapter owns:
 - ESPHome storage integration
 - ESPHome automations and Home Assistant notification hooks
 
-Both adapters should call the same shared-core operations for `/adv`, `/pub`,
-`/activate`, `/deactivate`, and `/rec/<kid>`. Path normalization happens once
-in the core (`normalize_tang_path`), so every adapter routes the same way.
+The adapter calls the core for `/adv`, `/pub`, `/activate`, `/deactivate`,
+and `/rec/<kid>`. The core normalizes paths in `normalize_tang_path`.
 In unattended mode `/pub`, `/activate` and `/deactivate` do not exist (404).
-
-## Ownership Notes
-
-Current HTTP handlers are platform-bound wrappers. Their request parsing and
-response sending stay in adapters. Advertisement generation, public-key
-formatting, activation orchestration, deactivation behavior, and crypto helpers
-move behind shared-core or shared-crypto APIs.
-
-Current EEPROM constants and raw persistence routines are storage-adapter
-details. The shared core should ask a storage interface for admin keys, Tang
-keys, encrypted local key data, and wipe operations.
-
-No current declaration moves directly into ESPHome. ESPHome gets its own adapter
-over the shared core instead of reusing Arduino `WebServer`, standalone Wi-Fi,
-serial wipe, or ESP-IDF Arduino bootstrap code.
 
 ## Modes, storage and tests
 
@@ -100,7 +56,7 @@ serial wipe, or ESP-IDF Arduino bootstrap code.
 - `tang_body_buffer.*` holds the POST body reassembly logic as plain C++ so the
   ESPHome adapter and the host tests use the same code.
 - The core guards its state with one mutex. Slow work (PBKDF2) runs outside it.
-  Adapters must not call sensor or automation code from the HTTP task; the
-  ESPHome adapter queues events for the main loop.
-- Host tests live in `tests/` and build only `components/tang_server/*.cpp`
-  that have no platform includes. Run them with `make test`.
+  The ESPHome adapter queues events from the HTTP task and calls sensor and
+  automation code on the main loop.
+- Host tests live in `tests/` and build the core without the ESPHome adapter.
+  Run them with `make test`.
