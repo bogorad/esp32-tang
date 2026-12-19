@@ -41,6 +41,8 @@ ESPHome external component `tang_server` in `components/tang_server/`.
   the Tang server in unattended mode. The test also proves that the root
   does not unlock when the server is down. It needs KVM and a TAP device
   (see `tests/luks/README.md`). It uses no Python and no NixOS test driver.
+  `just tap-up` and `just tap-down` start and stop the TAP device without
+  permanent host changes.
 
 ## What's new (2026-11-19)
 
