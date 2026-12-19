@@ -44,10 +44,17 @@ reachable:
 esphome-tang/tang-init-demo.sh http://<esphome-address> 'your-tang-initial-password'
 ```
 
-This script is for password mode. The password is the `tang_initial_password`
-used when the device was compiled; it is not the ESPHome web password. The
-script fetches `/pub`, activates the Tang server, fetches `/adv/`, then runs a
-Clevis encrypt/decrypt round trip. For an unattended device skip activation:
+Provision a new password-mode device with a build that sets `initial_password`.
+Firmware builds without it. On a blank device, that firmware answers `503` on
+every Tang path because the server fails to start. Only the device log shows
+why. After provisioning, you can omit `initial_password` to reduce password
+exposure in device flash. The previous image can stay in the other OTA app
+slot, and the password stays in `secrets.yaml` and the ESPHome build folder on
+the build host. See [Provisioning and runtime images](../README.md#provisioning-and-runtime-images).
+
+Give the script the `tang_initial_password` used to provision the device.
+The script fetches `/pub`, activates the Tang server, fetches `/adv/`, then runs a
+Clevis encrypt/decrypt round trip. For an unattended device, run Clevis directly.
 `clevis encrypt tang '{"url":"http://<esphome-address>"}'` works at once.
 
 Required local commands:

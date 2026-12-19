@@ -33,6 +33,7 @@ external_components:
 
 tang_server:
   id: tang_component
+  # Set for provisioning. You can omit this setting after provisioning.
   initial_password: !secret tang_initial_password
   key_lifetime: 1h
   on_request:
