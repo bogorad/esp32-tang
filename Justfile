@@ -3,7 +3,6 @@ set default-list
 
 export LUKS_TEST_TAP := if env_var_or_default("LUKS_TEST_TAP", "") == "" { "fctang0" } else { env_var("LUKS_TEST_TAP") }
 export LUKS_TEST_HOST_ADDR := if env_var_or_default("LUKS_TEST_HOST_ADDR", "") == "" { "172.31.250.1/30" } else { env_var("LUKS_TEST_HOST_ADDR") }
-export LUKS_TEST_GUEST_ADDR := if env_var_or_default("LUKS_TEST_GUEST_ADDR", "") == "" { "172.31.250.2/30" } else { env_var("LUKS_TEST_GUEST_ADDR") }
 
 # Start the LUKS test TAP device and allow input in the firewall.
 tap-up: (_tap "up")
@@ -43,6 +42,7 @@ _tap action:
     action={{quote(action)}}
     tap=$LUKS_TEST_TAP
     tap_sys=/sys/class/net/$tap
+    rule_tag=esp32-tang-luks-test
     if [[ ! "$tap" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$ ]]; then
         printf 'Invalid TAP interface name: %s\n' "$tap" >&2
         exit 1
@@ -56,41 +56,65 @@ _tap action:
             */yes) state=present ;;
             */no) state='not present' ;;
         esac
-        printf 'Firewall rule for %s (%s) is %s.\n' "$tap" "$1" "$state"
+        printf 'Tagged firewall rule for %s (%s) is %s.\n' "$tap" "$1" "$state"
+        if [[ "$action" == status && $# == 3 ]]; then
+            state='not present'
+            if [[ "$3" == yes ]]; then state=present; fi
+            printf 'Untagged accept rule for %s (%s) is %s.\n' "$tap" "$1" "$state"
+        fi
     }
 
     iptables_rule() {
-        local line present=no
-        local -a rule=(-i "$tap" -j nixos-fw-accept)
+        local line present=no untagged=no prefix="-A nixos-fw -i $tap"
+        local -a rule=(-i "$tap" -m comment --comment "$rule_tag" -j nixos-fw-accept)
         while IFS= read -r line; do
-            [[ "$line" == "-A nixos-fw -i $tap -j nixos-fw-accept" ]] || continue
-            present=yes
-            if [[ "$action" == down ]]; then
-                sudo iptables -w 5 -D nixos-fw "${rule[@]}" || return "$?"
-            fi
+            case "$line" in
+                "$prefix -m comment --comment $rule_tag -j nixos-fw-accept"|\
+                "$prefix -m comment --comment \"$rule_tag\" -j nixos-fw-accept")
+                    present=yes
+                    if [[ "$action" == down ]]; then
+                        sudo iptables -w 5 -D nixos-fw "${rule[@]}" || return "$?"
+                    fi
+                    ;;
+                "$prefix -j nixos-fw-accept"|"$prefix -j ACCEPT"|\
+                "$prefix -m comment --comment "*" -j nixos-fw-accept"|\
+                "$prefix -m comment --comment "*" -j ACCEPT")
+                    untagged=yes
+                    ;;
+            esac
         done <<< "$1"
         if [[ "$action" == up && "$present" == no ]]; then
             sudo iptables -w 5 -I nixos-fw 1 "${rule[@]}" || return "$?"
         fi
-        report_rule iptables "$present"
+        report_rule iptables "$present" "$untagged"
     }
 
     nft_rule() {
-        local rules match iface verdict marker key handle extra present=no
+        local rules line iface comment handle present=no untagged=no
+        local accept_rule='^[[:space:]]*iifname[[:space:]]+(\{[^}]*\}|[^[:space:]]+)[[:space:]]+accept([[:space:]]+comment[[:space:]]+"(.*)")?[[:space:]]+#[[:space:]]+handle[[:space:]]+([0-9]+)[[:space:]]*$'
         rules=$("${firewall_sudo[@]}" nft -a list chain inet nixos-fw input) || return "$?"
-        while read -r match iface verdict marker key handle extra; do
-            [[ "$match" == iifname && ( "$iface" == "\"$tap\"" || "$iface" == "$tap" ) \
-                && "$verdict" == accept && "$marker" == '#' && "$key" == handle \
-                && "$handle" =~ ^[0-9]+$ && -z "$extra" ]] || continue
-            present=yes
-            if [[ "$action" == down ]]; then
-                sudo nft delete rule inet nixos-fw input handle "$handle" || return "$?"
+        while IFS= read -r line; do
+            [[ "$line" =~ $accept_rule ]] || continue
+            iface=${BASH_REMATCH[1]}
+            comment=${BASH_REMATCH[3]}
+            handle=${BASH_REMATCH[4]}
+            if [[ "$iface" == "\"$tap\"" || "$iface" == "$tap" ]]; then
+                if [[ "$comment" == "$rule_tag" ]]; then
+                    present=yes
+                    if [[ "$action" == down ]]; then
+                        sudo nft delete rule inet nixos-fw input handle "$handle" || return "$?"
+                    fi
+                else
+                    untagged=yes
+                fi
+            elif [[ "$iface" == \{*"\"$tap\""*\} && "$comment" != "$rule_tag" ]]; then
+                untagged=yes
             fi
         done <<< "$rules"
         if [[ "$action" == up && "$present" == no ]]; then
-            sudo nft insert rule inet nixos-fw input iifname "\"$tap\"" accept || return "$?"
+            sudo nft insert rule inet nixos-fw input iifname "\"$tap\"" accept comment "\"$rule_tag\"" || return "$?"
         fi
-        report_rule nftables "$present"
+        report_rule nftables "$present" "$untagged"
     }
 
     firewall() {
@@ -138,14 +162,26 @@ _tap action:
         if [[ "$action" != status ]]; then
             uid=$(id -u) || exit "$?"
             if [[ "$owner" != "$uid" ]]; then
-                printf 'TAP %s belongs to UID %s. Use a TAP owned by the current user.\n' "$tap" "$owner" >&2
-                exit 1
+                if [[ "$action" == up ]]; then
+                    printf 'TAP %s belongs to UID %s. Use a TAP owned by the current user.\n' "$tap" "$owner" >&2
+                    exit 1
+                fi
+                printf 'Kept TAP %s because it belongs to UID %s.\n' "$tap" "$owner"
             fi
         fi
     fi
 
     case "$action" in
         up)
+            host_address=$LUKS_TEST_HOST_ADDR
+            cidr_pattern='^([0-9]{1,3}\.){3}[0-9]{1,3}/([1-9]|[12][0-9]|3[0-2])$'
+            if [[ ! "$host_address" =~ $cidr_pattern ]]; then
+                printf 'Set LUKS_TEST_HOST_ADDR in IPv4 CIDR form.\n' >&2
+                exit 1
+            fi
+            if (( ${host_address##*/} < 24 )); then
+                printf 'Warning: TAP host address %s has a prefix shorter than /24.\n' "$host_address" >&2
+            fi
             if (( link_exists )); then
                 printf 'TAP %s is already present.\n' "$tap"
             else
@@ -154,22 +190,22 @@ _tap action:
                 printf 'Created TAP %s for %s.\n' "$tap" "$user"
             fi
             addresses=$(ip -4 -o addr show dev "$tap") || exit "$?"
-            if [[ "$addresses" != *" inet $LUKS_TEST_HOST_ADDR "* ]]; then
-                sudo ip addr add "$LUKS_TEST_HOST_ADDR" dev "$tap" || exit "$?"
+            if [[ "$addresses" != *" inet $host_address "* ]]; then
+                sudo ip addr add "$host_address" dev "$tap" || exit "$?"
             fi
             flags=$(<"$tap_sys/flags") || exit "$?"
             if (( !(flags & 1) )); then
                 sudo ip link set "$tap" up || exit "$?"
             fi
-            printf 'TAP %s is up with %s.\n' "$tap" "$LUKS_TEST_HOST_ADDR"
+            printf 'TAP %s is up with %s.\n' "$tap" "$host_address"
             firewall
             ;;
         down)
             firewall || exit "$?"
-            if (( link_exists )); then
+            if (( link_exists )) && [[ "$owner" == "$uid" ]]; then
                 sudo ip tuntap del dev "$tap" mode tap || exit "$?"
                 printf 'Removed TAP %s.\n' "$tap"
-            else
+            elif (( !link_exists )); then
                 printf 'TAP %s is not present.\n' "$tap"
             fi
             ;;

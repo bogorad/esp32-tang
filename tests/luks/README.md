@@ -25,9 +25,11 @@ just tap-status
 ```
 
 Run `just tap-down` after the test. Starting and stopping the TAP uses `sudo`
-for the device and the NixOS firewall rule. `just tap-status` uses `sudo -n` to
-read the firewall. On other firewalls, add and remove the input rule by hand.
-The listener uses a free TCP port. No forwarding, DHCP, or gateway is needed.
+for the device and the NixOS firewall rule tagged `esp32-tang-luks-test`.
+`just tap-status` uses `sudo -n` to check for that rule and reports an untagged
+accept rule separately. On other firewalls, add and remove the input rule by
+hand. The listener uses a free TCP port. No forwarding, DHCP, or gateway is
+needed.
 
 If Just is unavailable, create the default TAP with the commands below. Allow
 input from `fctang0` in the host firewall. After the test, remove that rule and
