@@ -20,8 +20,8 @@ Platform and build:
   (M5Stack Atom), unattended mode. After the update, `/adv` keys did not
   change and bindings made before the update still decrypt.
 - **mbedTLS 2.x build fix** (for LibreTiny, rtl87xx): the crypto code builds
-  with mbedTLS 2.x and 3.x. The host tests passed on both when the fix was
-  made. rtl87xx is still not supported: the firmware build stops at
+  with mbedTLS 2.x and 3.x. CI does not test mbedTLS 2.x. rtl87xx is not
+  supported: the firmware build stops at
   `std::mutex`, which the LibreTiny ARM toolchain does not provide.
 - **POST body handling for ESPHome 2026.8 and later** (`handleBody`). Older
   versions use the socket-read fallback.
