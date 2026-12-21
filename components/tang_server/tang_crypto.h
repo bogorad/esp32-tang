@@ -134,10 +134,11 @@ bool derive_p256_private_key(const uint8_t *seed, size_t seed_len,
 
 // Password mode: PBKDF2-HMAC-SHA256 with a random per-record salt.
 constexpr size_t kPasswordSaltSize = 16;
-// Chosen for an ESP32: 20000 iterations is about 40000 SHA-256 compressions,
-// which is roughly 0.3 to 1 s on a 240 MHz ESP32 (estimate, not measured on
-// hardware). It slows offline guessing against a flash dump; it does not make
-// a weak password strong.
+// 20000 iterations. Each iteration is one full HMAC operation. Measured on a
+// classic ESP32 at 240 MHz (M5Stack Atom, ESPHome 2026.12.2, ESP-IDF 6.1.1,
+// PSA): about 8 to 9 s per derivation, so the first boot and every
+// /activate and /deactivate take that long. It slows offline guessing against
+// a flash dump; it does not make a weak password strong.
 constexpr uint32_t kPasswordPbkdf2Iterations = 20000;
 
 bool derive_key_from_password(uint8_t *output_key, size_t key_len,

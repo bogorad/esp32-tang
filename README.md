@@ -205,9 +205,12 @@ tang_server:
 Provision a new device with a build that sets `initial_password`. On first boot
 the component creates an admin (signing) key and a Tang exchange key. The
 exchange key is encrypted with a key from the password using
-**PBKDF2-HMAC-SHA256, random 16-byte salt, 20000 iterations** (about 0.3 to 1 s
-on an ESP32, an estimate). Both keys are stored in ESPHome preferences in a
-versioned record (magic, version, length, SHA-256 checksum).
+**PBKDF2-HMAC-SHA256, random 16-byte salt, 20000 iterations**. Both keys are
+stored in ESPHome preferences in a versioned record (magic, version, length,
+SHA-256 checksum). On a classic ESP32 at 240 MHz (ESPHome 2026.12.2) the key
+derivation takes about 8 to 9 s: the first boot, and every `/activate` and
+`/deactivate`, take that long. The component feeds the task watchdog during
+the first boot, and `dump_config` shows the setup time.
 
 The build succeeds without `initial_password`, but a blank device then does
 not start the Tang server. Every Tang path returns `503`. Only the device log
