@@ -34,7 +34,9 @@ class TangServerCore {
   // capped at kMaxBackoffMs. RAM only; a reboot clears it.
   static constexpr uint64_t kMaxBackoffMs = 300000;
 
-  TangServerCore(TangStorage *storage, TangClock *clock, TangLogger *logger);
+  // `progress` may be null. See TangProgress in tang_platform.h.
+  TangServerCore(TangStorage *storage, TangClock *clock, TangLogger *logger,
+                 TangProgress *progress = nullptr);
 
   // Returns false (and logs an error) if the server cannot run. A false return
   // leaves the server inactive; it never silently falls back.
@@ -77,9 +79,12 @@ class TangServerCore {
   void note_password_failure_locked();
   void deactivate_locked();
 
+  void tick();
+
   TangStorage *storage_;
   TangClock *clock_;
   TangLogger *logger_;
+  TangProgress *progress_;
   tang::TangRngContext rng_;
 
   mutable std::mutex mutex_;  // guards everything below

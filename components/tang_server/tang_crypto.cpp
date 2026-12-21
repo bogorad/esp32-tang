@@ -1024,7 +1024,8 @@ bool hkdf_sha256_expand(const uint8_t prk[kSha256DigestSize],
 
 bool pbkdf2_hmac_sha256(const uint8_t *password, size_t password_len,
                         const uint8_t *salt, size_t salt_len,
-                        uint32_t iterations, uint8_t *out, size_t out_len) {
+                        uint32_t iterations, uint8_t *out, size_t out_len,
+                        TangProgress *progress) {
   if ((password == nullptr && password_len != 0) ||
       salt == nullptr || salt_len == 0 || iterations == 0 || out == nullptr ||
       out_len == 0) {
@@ -1050,6 +1051,9 @@ bool pbkdf2_hmac_sha256(const uint8_t *password, size_t password_len,
           for (size_t j = 0; j < sizeof(acc); ++j) {
             acc[j] ^= u[j];
           }
+        }
+        if (progress != nullptr && i % kPbkdf2TickIterations == 0) {
+          progress->tick();
         }
       }
     }
@@ -1165,14 +1169,14 @@ bool derive_p256_private_key(const uint8_t *seed, size_t seed_len,
 bool derive_key_from_password(uint8_t *output_key, size_t key_len,
                               const char *password, size_t password_len,
                               const uint8_t *salt, size_t salt_len,
-                              uint32_t iterations) {
+                              uint32_t iterations, TangProgress *progress) {
   if (output_key == nullptr || password == nullptr ||
       key_len > kSha256DigestSize) {
     return false;
   }
   return pbkdf2_hmac_sha256(reinterpret_cast<const uint8_t *>(password),
                             password_len, salt, salt_len, iterations,
-                            output_key, key_len);
+                            output_key, key_len, progress);
 }
 
 bool generate_random_gcm_iv(TangRngContext *rng, uint8_t iv[kGcmIvSize]) {
@@ -1188,7 +1192,7 @@ bool encrypt_local_data_gcm(uint8_t *ciphertext, const uint8_t *plaintext,
                             size_t password_len, const uint8_t *salt,
                             size_t salt_len, uint32_t iterations,
                             const uint8_t *iv, size_t iv_len, uint8_t *tag,
-                            size_t tag_len) {
+                            size_t tag_len, TangProgress *progress) {
   if (ciphertext == nullptr || plaintext == nullptr || password == nullptr ||
       iv == nullptr || tag == nullptr) {
     return false;
@@ -1196,7 +1200,7 @@ bool encrypt_local_data_gcm(uint8_t *ciphertext, const uint8_t *plaintext,
 
   uint8_t key[kAes128KeySize];
   if (!derive_key_from_password(key, sizeof(key), password, password_len, salt,
-                                salt_len, iterations)) {
+                                salt_len, iterations, progress)) {
     secure_zero(key, sizeof(key));
     return false;
   }
@@ -1228,7 +1232,8 @@ bool decrypt_local_data_gcm(uint8_t *plaintext, const uint8_t *ciphertext,
                             size_t password_len, const uint8_t *salt,
                             size_t salt_len, uint32_t iterations,
                             const uint8_t *iv, size_t iv_len,
-                            const uint8_t *tag, size_t tag_len) {
+                            const uint8_t *tag, size_t tag_len,
+                            TangProgress *progress) {
   if (plaintext == nullptr || ciphertext == nullptr || password == nullptr ||
       iv == nullptr || tag == nullptr) {
     return false;
@@ -1236,7 +1241,7 @@ bool decrypt_local_data_gcm(uint8_t *plaintext, const uint8_t *ciphertext,
 
   uint8_t key[kAes128KeySize];
   if (!derive_key_from_password(key, sizeof(key), password, password_len, salt,
-                                salt_len, iterations)) {
+                                salt_len, iterations, progress)) {
     secure_zero(key, sizeof(key));
     return false;
   }

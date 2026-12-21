@@ -28,6 +28,7 @@ class TangServerComponent : public Component {
  public:
   void setup() override;
   void loop() override;
+  void dump_config() override;
   float get_setup_priority() const override;
 
   void set_unattended(bool value);
@@ -93,6 +94,10 @@ class TangServerComponent : public Component {
   uint32_t reset_token_{0};
   bool notify_requests_{false};
   TangHttpHandler *handler_{nullptr};
+  // Duration of the core setup, in ms. The first boot in password mode
+  // creates the keys and runs PBKDF2; its log lines come before any API log
+  // client can connect, so dump_config() repeats the total.
+  uint32_t setup_ms_{0};
 
   uint32_t request_count_{0};
   uint32_t activation_count_{0};

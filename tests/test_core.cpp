@@ -357,6 +357,37 @@ TEST(password_mode_first_boot_creates_versioned_record) {
   CHECK_EQ(e.core.handle_request(tt::make_request("GET", "/pub")).status, 200);
 }
 
+TEST(password_mode_long_steps_tick_progress_and_log_timings) {
+  REQUIRE(tt::have_tool("jose"));
+  tt::MockStorage storage;
+  tt::MockClock clock;
+  tt::MockLogger log;
+  tt::CountingProgress progress;
+  TangServerCore core(&storage, &clock, &log, &progress);
+  REQUIRE(core.setup(password_config("pw")));
+  // Two key generations, then PBKDF2 with 20000 iterations: 2 + 39 ticks.
+  const int per_pbkdf2 =
+      static_cast<int>((tang::kPasswordPbkdf2Iterations - 1) / tang::kPbkdf2TickIterations);
+  CHECK_EQ(progress.ticks, 2 + per_pbkdf2);
+  REQUIRE(!log.info_lines.empty());
+  CHECK(log.info_lines.back().find("PBKDF2 20000 iterations") != std::string::npos);
+
+  // Activation and deactivation run the same PBKDF2.
+  progress.ticks = 0;
+  CHECK_EQ(core.handle_request(tt::make_request("POST", "/activate", activation_jwe(core, "pw"))).status, 200);
+  CHECK_EQ(progress.ticks, per_pbkdf2);
+  REQUIRE(!log.debug_lines.empty());
+  CHECK(log.debug_lines.back().find("Server activated (password check") != std::string::npos);
+  CHECK_EQ(core.handle_request(tt::make_request("POST", "/deactivate", activation_jwe(core, "pw"))).status, 200);
+  CHECK_EQ(progress.ticks, 2 * per_pbkdf2);
+
+  // A stored record loads without PBKDF2.
+  tt::CountingProgress reboot_progress;
+  TangServerCore rebooted(&storage, &clock, &log, &reboot_progress);
+  REQUIRE(rebooted.setup(password_config(nullptr)));
+  CHECK_EQ(reboot_progress.ticks, 0);
+}
+
 TEST(password_mode_activate_recover_expire) {
   REQUIRE(tt::have_tool("jose"));
   Env e;

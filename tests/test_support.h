@@ -23,8 +23,9 @@ class MockClock : public TangClock {
 // Thread-safe: the concurrency test logs from several threads at once.
 class MockLogger : public TangLogger {
  public:
-  std::vector<std::string> debug_lines, warn_lines, error_lines;
+  std::vector<std::string> debug_lines, info_lines, warn_lines, error_lines;
   void debug(const char *m) override { add(&debug_lines, m); }
+  void info(const char *m) override { add(&info_lines, m); }
   void warn(const char *m) override { add(&warn_lines, m); }
   void error(const char *m) override { add(&error_lines, m); }
 
@@ -34,6 +35,13 @@ class MockLogger : public TangLogger {
     v->push_back(m);
   }
   std::mutex mutex_;
+};
+
+// Counts tick() calls.
+class CountingProgress : public TangProgress {
+ public:
+  int ticks{0};
+  void tick() override { ++ticks; }
 };
 
 // Storage mock that counts every call, so tests can assert "no storage use".

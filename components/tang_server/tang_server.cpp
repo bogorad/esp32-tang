@@ -1,5 +1,8 @@
 #include "tang_server.h"
 
+#include <cinttypes>
+
+#include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 #include "esphome/core/version.h"
 #include "tang_http_handler.h"
@@ -39,7 +42,9 @@ float TangServerComponent::get_setup_priority() const {
 }
 
 void TangServerComponent::setup() {
+  const uint32_t setup_start = millis();
   this->handler_ = new TangHttpHandler(this);  // NOLINT(cppcoreguidelines-owning-memory)
+  this->setup_ms_ = millis() - setup_start;
   // The core has consumed the secrets. Do not keep RAM copies in the component.
   wipe_string(&this->initial_password_);
   wipe_string(&this->seed_);
@@ -97,6 +102,13 @@ void TangServerComponent::setup() {
     }
   }
 #endif
+}
+
+void TangServerComponent::dump_config() {
+  ESP_LOGCONFIG(TAG, "Tang server:");
+  ESP_LOGCONFIG(TAG, "  Mode: %s", this->unattended_ ? "unattended" : "password");
+  ESP_LOGCONFIG(TAG, "  Ready: %s", this->handler_ != nullptr && this->handler_->ready() ? "yes" : "no");
+  ESP_LOGCONFIG(TAG, "  Setup time: %" PRIu32 " ms", this->setup_ms_);
 }
 
 void TangServerComponent::loop() {

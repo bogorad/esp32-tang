@@ -3,11 +3,14 @@
 #ifdef USE_ESP32
 #include <esp_http_server.h>
 #include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #endif
 
 #include <cstring>
 #include <string>
 
+#include "esphome/core/application.h"
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 #include "esphome/core/preferences.h"
@@ -148,8 +151,32 @@ class EspHomeTangClock : public TangClock {
 class EspHomeTangLogger : public TangLogger {
  public:
   void debug(const char *message) override { ESP_LOGD(TAG, "%s", message); }
+  void info(const char *message) override { ESP_LOGI(TAG, "%s", message); }
   void warn(const char *message) override { ESP_LOGW(TAG, "%s", message); }
   void error(const char *message) override { ESP_LOGE(TAG, "%s", message); }
+};
+
+// The core ticks between the steps of key generation and PBKDF2. On the first
+// boot in password mode, setup() runs both on the loop task, for longer than
+// the ESP32 task watchdog allows (5 s by default): feed it. Requests run on the
+// web server task, which the watchdog does not watch, at a higher priority
+// than the loop task. There, yield for one tick so that the loop task (and
+// its watchdog feed) can run on the same core.
+class EspHomeTangProgress : public TangProgress {
+ public:
+  void tick() override {
+    if (this->in_setup) {
+      App.feed_wdt();
+      return;
+    }
+#ifdef USE_ESP32
+    vTaskDelay(1);
+#endif
+  }
+
+  // True only while the core's setup() runs on the loop task. The handler is
+  // not registered yet then, so no request can run at the same time.
+  bool in_setup{false};
 };
 
 template<typename T> std::string to_std_string(const T &value) { return std::string(value.c_str()); }
@@ -286,7 +313,7 @@ bool read_body_from_socket(AsyncWebServerRequest *request, std::string *body) {
 }  // namespace
 
 struct TangHttpHandler::CoreContext {
-  explicit CoreContext(TangServerComponent *parent) : core(&storage, &clock, &logger) {
+  explicit CoreContext(TangServerComponent *parent) : core(&storage, &clock, &logger, &progress) {
     TangConfig config;
     config.unattended = parent->unattended();
     if (config.unattended) {
@@ -297,12 +324,15 @@ struct TangHttpHandler::CoreContext {
       config.reset_token = parent->reset_token();
       config.key_lifetime_ms = parent->key_lifetime_ms();
     }
+    progress.in_setup = true;
     ready = core.setup(config);
+    progress.in_setup = false;
   }
 
   PreferencesTangStorage storage;
   EspHomeTangClock clock;
   EspHomeTangLogger logger;
+  EspHomeTangProgress progress;
   TangServerCore core;
   bool ready{false};
 };

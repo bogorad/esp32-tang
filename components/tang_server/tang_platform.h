@@ -14,6 +14,17 @@ class TangLogger {
  public:
   virtual ~TangLogger() = default;
   virtual void debug(const char *message) = 0;
+  virtual void info(const char *message) = 0;
   virtual void warn(const char *message) = 0;
   virtual void error(const char *message) = 0;
+};
+
+// Long computations (P-256 key generation, PBKDF2 with tens of thousands of
+// iterations) call tick() between steps, about every 100 ms of work on an
+// ESP32. An adapter can feed a task watchdog or yield there. tick() runs on
+// whatever task called into the core: setup() or a request handler.
+class TangProgress {
+ public:
+  virtual ~TangProgress() = default;
+  virtual void tick() = 0;
 };
