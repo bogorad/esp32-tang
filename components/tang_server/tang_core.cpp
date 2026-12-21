@@ -806,6 +806,7 @@ bool TangServerCore::initialize_storage(const char *initial_password,
     pbkdf2_ms = clock_->millis() - pbkdf2_start_ms;
   }
   if (ok) {
+    tick();
     uint8_t blob[kTangRecordEncodedSize];
     tang_encode_state(state, blob);
     ok = storage_->write_state(blob, sizeof(blob)) &&

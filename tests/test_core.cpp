@@ -365,10 +365,11 @@ TEST(password_mode_long_steps_tick_progress_and_log_timings) {
   tt::CountingProgress progress;
   TangServerCore core(&storage, &clock, &log, &progress);
   REQUIRE(core.setup(password_config("pw")));
-  // Two key generations, then PBKDF2 with 20000 iterations: 2 + 39 ticks.
+  // Two key generations, PBKDF2 with 20000 iterations, then the record write:
+  // 2 + 39 + 1 ticks.
   const int per_pbkdf2 =
       static_cast<int>((tang::kPasswordPbkdf2Iterations - 1) / tang::kPbkdf2TickIterations);
-  CHECK_EQ(progress.ticks, 2 + per_pbkdf2);
+  CHECK_EQ(progress.ticks, 2 + per_pbkdf2 + 1);
   REQUIRE(!log.info_lines.empty());
   CHECK(log.info_lines.back().find("PBKDF2 20000 iterations") != std::string::npos);
 
@@ -386,6 +387,18 @@ TEST(password_mode_long_steps_tick_progress_and_log_timings) {
   TangServerCore rebooted(&storage, &clock, &log, &reboot_progress);
   REQUIRE(rebooted.setup(password_config(nullptr)));
   CHECK_EQ(reboot_progress.ticks, 0);
+}
+
+TEST(logger_without_info_gets_info_lines_as_debug) {
+  struct DebugOnlyLogger : public TangLogger {
+    std::vector<std::string> lines;
+    void debug(const char *m) override { lines.push_back(m); }
+    void warn(const char *) override {}
+    void error(const char *) override {}
+  } logger;
+  static_cast<TangLogger &>(logger).info("line");
+  REQUIRE(logger.lines.size() == 1);
+  CHECK_EQ(logger.lines[0], std::string("line"));
 }
 
 TEST(password_mode_activate_recover_expire) {
