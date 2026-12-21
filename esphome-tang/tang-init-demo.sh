@@ -54,7 +54,8 @@ if [ "$?" -ne 0 ]; then
   fail "failed to create activation JWE"
 fi
 
-ACTIVATE_STATUS="$(curl --connect-timeout 5 --max-time 15 -sS -X POST \
+# PBKDF2 takes 7 to 9 s on a classic ESP32 (README); leave room for slower chips.
+ACTIVATE_STATUS="$(curl --connect-timeout 5 --max-time 60 -sS -X POST \
   -H 'Content-Type: application/json' \
   --data-binary @"$ACTIVATE_JWE" \
   -w '%{http_code}' \
