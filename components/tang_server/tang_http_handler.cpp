@@ -1,11 +1,9 @@
 #include "tang_http_handler.h"
 
-#ifdef USE_ESP32
 #include <esp_http_server.h>
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
-#endif
 
 #include <cstring>
 #include <string>
@@ -125,27 +123,8 @@ class PreferencesTangStorage : public TangStorage {
 class EspHomeTangClock : public TangClock {
  public:
   uint64_t millis() const override {
-#ifdef USE_ESP32
     return static_cast<uint64_t>(esp_timer_get_time()) / 1000ULL;
-#else
-    // Extend the 32-bit counter. loop() keeps this called far more often than
-    // every 49 days.
-    std::lock_guard<std::mutex> lock(mutex_);
-    const uint32_t now = esphome::millis();
-    if (now < last_) {
-      ++wraps_;
-    }
-    last_ = now;
-    return (static_cast<uint64_t>(wraps_) << 32) | now;
-#endif
   }
-
- private:
-#ifndef USE_ESP32
-  mutable std::mutex mutex_;
-  mutable uint32_t last_{0};
-  mutable uint32_t wraps_{0};
-#endif
 };
 
 class EspHomeTangLogger : public TangLogger {
@@ -169,9 +148,7 @@ class EspHomeTangProgress : public TangProgress {
       App.feed_wdt();
       return;
     }
-#ifdef USE_ESP32
     vTaskDelay(1);
-#endif
   }
 
   // True only while the core's setup() runs on the loop task. The handler is
@@ -185,12 +162,8 @@ template<typename T> std::string to_std_string(const T &value) { return std::str
 [[maybe_unused]] std::string to_std_string(const char *value) { return value == nullptr ? "" : std::string(value); }
 
 std::string request_path(AsyncWebServerRequest *request) {
-#ifdef USE_ESP32
   char url_buf[AsyncWebServerRequest::URL_BUF_SIZE];
   const auto url = request->url_to(url_buf);
-#else
-  const auto &url = request->url();
-#endif
   return normalize_tang_path(to_std_string(url));
 }
 
@@ -229,7 +202,6 @@ const char *method_to_string(AsyncWebServerRequest *request) {
 
 bool is_post_request(AsyncWebServerRequest *request) { return request->method() == HTTP_POST; }
 
-#ifdef USE_ESP32
 std::string http_status(int code) {
   switch (code) {
     case 200:
@@ -260,12 +232,10 @@ std::string http_status(int code) {
       return std::to_string(code);
   }
 }
-#endif
 
 void send_body(AsyncWebServerRequest *request, int status, const char *content_type, const char *body,
                uint32_t retry_after_s = 0) {
   const std::string retry_after = std::to_string(retry_after_s);
-#ifdef USE_ESP32
   const std::string status_text = http_status(status);
   httpd_resp_set_status(*request, status_text.c_str());
   httpd_resp_set_type(*request, content_type);
@@ -274,13 +244,6 @@ void send_body(AsyncWebServerRequest *request, int status, const char *content_t
     httpd_resp_set_hdr(*request, "Retry-After", retry_after.c_str());
   }
   httpd_resp_send(*request, body, HTTPD_RESP_USE_STRLEN);
-#else
-  auto *response = request->beginResponse(status, content_type, body);
-  if (retry_after_s != 0) {
-    response->addHeader("Retry-After", retry_after.c_str());
-  }
-  request->send(response);
-#endif
 }
 
 void send_text(AsyncWebServerRequest *request, int status, const char *body) {
@@ -292,34 +255,6 @@ void send_response(AsyncWebServerRequest *request, const TangResponse &response)
   send_body(request, response.status, response.content_type.c_str(), response.body.c_str(),
             response.retry_after_s);
 }
-
-#ifdef USE_ESP32
-// Fallback for ESPHome versions that do not deliver request bodies through
-// handleBody(): read the body from the socket. Only used when handleBody()
-// never ran for this request, so the socket has not been consumed.
-// Newer ESPHome (checked: 2026.10.2) calls handleBody() for every content type
-// except application/x-www-form-urlencoded and multipart, and consumes the
-// body itself for those. For form-urlencoded the recv below returns 0, so the
-// request fails fast with the hint above instead of blocking.
-bool read_body_from_socket(AsyncWebServerRequest *request, std::string *body) {
-  const size_t total = request->contentLength();
-  body->clear();
-  body->reserve(total);
-  char chunk[256];
-  size_t remaining = total;
-  while (remaining > 0) {
-    const size_t want = remaining < sizeof(chunk) ? remaining : sizeof(chunk);
-    const int received = httpd_req_recv(*request, chunk, want);
-    if (received <= 0) {
-      body->clear();
-      return false;
-    }
-    body->append(chunk, static_cast<size_t>(received));
-    remaining -= static_cast<size_t>(received);
-  }
-  return true;
-}
-#endif
 
 }  // namespace
 
@@ -420,16 +355,9 @@ void TangHttpHandler::handleRequest(AsyncWebServerRequest *request) {
           return;
         }
       } else {
-#ifdef USE_ESP32
-        if (!read_body_from_socket(request, &tang_request.body)) {
-          send_text(request, 400,
-                    "Bad Request: Failed to read body (send Content-Type: application/json or application/jwk+json, not form-urlencoded)");
-          return;
-        }
-#else
-        send_text(request, 400, "Bad Request: Body not received");
+        send_text(request, 400,
+                  "Bad Request: Failed to read body (send Content-Type: application/json or application/jwk+json, not form-urlencoded)");
         return;
-#endif
       }
     }
   } else {

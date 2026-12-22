@@ -1183,7 +1183,7 @@ TangResponse TangServerCore::handle_recovery(const TangRequest &request) {
   }
 
   // Find the exchange key: the current one (when active) or a rotated one.
-  // Accept the SHA-256 (Clevis 17+) and SHA-1 (older) thumbprint.
+  // Accept SHA-256 and SHA-1 thumbprints.
   uint8_t key[tang::kEcPrivateKeySize];
   bool found = false;
   {

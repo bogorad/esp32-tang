@@ -7,27 +7,20 @@ ESPHome external component `tang_server` in `components/tang_server/`.
 
 Platform and build:
 
-- **ESPHome 2026.12 and ESP-IDF 6.x support (mbedTLS 4.x)**. ESPHome 2026.12
-  builds ESP32 with ESP-IDF 6.1, which ships mbedTLS 4. mbedTLS 4 removed the
-  old random-number, SHA, GCM and ECDSA APIs from its public headers, so older
-  versions of this component do not compile there. On mbedTLS 4, `tang_crypto`
-  now uses the PSA Crypto API. The Tang `/rec` point multiply stays on
-  `mbedtls_ecp`, because PSA has no full point multiply; ESP-IDF 6 still
-  exposes it. The mbedTLS 2.x and 3.x paths are unchanged.
-- **Same keys after the update**. Seed-derived keys and thumbprints are the
-  same on mbedTLS 3 and 4. Existing Clevis bindings keep working.
+- **Supported platform**. Use a classic ESP32 or ESP32-C6 with ESP-IDF 6.1.1
+  or later and ESPHome 2026.12.1 or later. The component uses mbedTLS 4.
+- **mbedTLS 4 support**. `tang_crypto` uses the PSA Crypto API. Tang `/rec`
+  point multiplication stays on `mbedtls_ecp`, because PSA has no full point
+  multiply. Seed-derived keys and thumbprints stay the same, so existing
+  Clevis bindings keep working.
 - **Tested on hardware**: ESPHome 2026.12.1 on ESP32-C6 and on classic ESP32
   (M5Stack Atom), unattended mode. After the update, `/adv` keys did not
   change and bindings made before the update still decrypt.
-- **mbedTLS 2.x build fix** (for LibreTiny, rtl87xx): the crypto code builds
-  with mbedTLS 2.x and 3.x. CI does not test mbedTLS 2.x. rtl87xx is not
-  supported: the firmware build stops at
-  `std::mutex`, which the LibreTiny ARM toolchain does not provide.
-- **POST body handling for ESPHome 2026.8 and later** (`handleBody`). Older
-  versions use the socket-read fallback.
-- **Standalone firmware removed**. The ESP-IDF/Arduino firmware (`main/`,
-  `standalone/`, `src/`, the ESP-IDF project files and the `idf.py` targets)
-  is gone. The ESPHome component is the only firmware path.
+- **Other chips or older versions**. Use the git tag `before-idf61-only`.
+- **POST body handling**. Supported ESPHome sends JSON and JOSE bodies through
+  `handleBody()`.
+- **Standalone firmware removed**. The standalone firmware and project files
+  are gone. The ESPHome component is the only firmware path.
 - **No Python, except what ESPHome requires**. ESPHome loads an external
   component only from Python, so the 4 component files `__init__.py`,
   `sensor.py`, `text_sensor.py` and `binary_sensor.py` stay. Each is marked
@@ -41,16 +34,18 @@ Modes and protocol:
 - **Password mode can omit `initial_password` after provisioning** (PR #2 by
   `@cherjr`). See [Provisioning and runtime images](#provisioning-and-runtime-images).
 - **No watchdog reset on the first boot in password mode** (PR #3 by
-  `@cherjr`). On a classic ESP32 the first key setup can take longer than the
-  5 s task watchdog, and the device then restarted before it stored a key. The
-  component now feeds the watchdog during setup, and lets the main loop run
-  during `/activate` and `/deactivate`. `@cherjr` found the cause, wrote the
-  fix and measured it on two classic ESP32 boards.
+  `@cherjr`). Before PR #4, the first key setup could take longer than the 5 s
+  task watchdog, and the device then restarted before it stored a key. The
+  component feeds the watchdog during setup and lets the main loop run during
+  `/activate` and `/deactivate`. `@cherjr` found the cause, wrote the fix and
+  measured it on two classic ESP32 boards.
+- **PBKDF2 speed-up** (PR #4 by `@cherjr`). The first key setup took 2.5 s on
+  two classic ESP32 boards.
 - **SHA-1 and SHA-256 key IDs** on `/adv/<thp>` and `/rec/<kid>`. Clevis 17 and
   later use SHA-256.
 - **Request path normalization**: Clevis URLs with a trailing slash and
   `//adv` work.
-- **Tang endpoints bypass `web_server` auth** (ESPHome 2026.3.0 or later), so
+- **Tang endpoints bypass `web_server` auth**, so
   Clevis can unlock when `web_server: auth:` is set. See
   [Authentication and `web_server`](#authentication-and-web_server).
 - **Response headers**: `/adv` is sent as `application/jose+json`, like tangd.
@@ -60,9 +55,9 @@ Modes and protocol:
 
 Security:
 
-- **Deterministic ES256 signatures** (RFC 6979) on mbedTLS 4 when the build
-  enables them (ESP-IDF 6 does). The signature nonce then does not depend on
-  the random-number generator.
+- **Randomized ES256 signatures**. ESPHome 2026.12.1 disables deterministic
+  ECDSA, so supported builds use the random-number generator for the signature
+  nonce.
 - **GCM tag lengths on mbedTLS 4**: 4, 8 and 12 to 16 bytes, as PSA accepts.
   Other lengths fail. Tang uses 16-byte tags.
 - **Password-mode hardening**: no `GET /deactivate`, password check before
@@ -77,8 +72,8 @@ Security:
 Tests and CI:
 
 - **Host test suite** with real Clevis round trips: `make test` or
-  `just test`. Set `MBEDTLS_PREFIX` to a TF-PSA-Crypto install to test
-  mbedTLS 4 (see `tests/run.sh`). The tests pass on mbedTLS 3.6 and 4.1.
+  `just test`. Set `MBEDTLS_PREFIX` to a mbedTLS 4.1.1 TF-PSA-Crypto install
+  when using a non-Nix build (see `tests/run.sh`).
 - **LUKS boot test** (`tests/luks/`, `just test-luks`, `make test-luks`,
   `nix run .#luks-test`): a NixOS microVM under Firecracker boots with a
   LUKS root and systemd initrd. `boot.initrd.clevis` unlocks it through
@@ -87,7 +82,7 @@ Tests and CI:
   `just tap-up` and `just tap-down` start and stop it without permanent host
   changes (see `tests/luks/README.md`). It uses no Python and no NixOS test
   driver.
-- **CI on GitHub Actions**: host tests on mbedTLS 3 and 4.1.1, the ESPHome
+- **CI on GitHub Actions**: host tests on mbedTLS 4.1.1, the ESPHome
   config test, an ESPHome compile for ESP32-C6 and classic ESP32 on ESPHome
   2026.12.1 and `latest`, and the LUKS boot test. A weekly run shows a new
   ESPHome release that breaks the build. The `latest` build does not block.
@@ -103,7 +98,7 @@ troubleshooting.
 
 ## Status
 
-Experimental. Verified on a host (see Tests): the core against mbedTLS 3.x,
+Experimental. Verified on a host (see Tests): the core against mbedTLS 4.1.1,
 `jose`, and a real Clevis encrypt/decrypt round trip. Verified on hardware:
 ESP32-C6 (M5Stack NanoC6) and classic ESP32 (M5Stack Atom), ESPHome 2026.9.1,
 ESP-IDF framework. On the C6 with Bluetooth proxy and web server the app used
@@ -111,8 +106,8 @@ about 87% of a 1.75 MB app partition. Password mode on three classic ESP32
 boards (M5Stack Atom, ESPHome 2026.12.2): `/activate` and `/deactivate` took
 2.1 to 3.2 s each, and creating the keys at boot 2.5 s on two of them
 (measured by `@cherjr`). Password mode on one ESP32-C6 (M5Stack NanoC6,
-ESPHome 2026.12.2): about 3 s for each of these steps, measured before the
-PBKDF2 speed-up (see
+ESPHome 2026.12.2): about 3 s for each of these steps at 160 MHz, measured
+before PR #4 (see
 [Provisioning and runtime images](#provisioning-and-runtime-images)). Do a
 live Clevis test on your device before you rely on it.
 
@@ -224,10 +219,9 @@ the component creates an admin (signing) key and a Tang exchange key. The
 exchange key is encrypted with a key from the password using
 **PBKDF2-HMAC-SHA256, random 16-byte salt, 20000 iterations**. Both keys are
 stored in ESPHome preferences in a versioned record (magic, version, length,
-SHA-256 checksum). On a classic ESP32 at 240 MHz (ESPHome 2026.12.2) the key
-derivation takes about 2 to 3 s. On an ESP32-C6 at 160 MHz it took about 3 s
-before the PBKDF2 speed-up (HMAC pad blocks hashed once per derivation); it
-was not measured again. The first boot, and every `/activate` and
+SHA-256 checksum). On a classic ESP32 at 240 MHz the key derivation takes about
+2 to 3 s. On an ESP32-C6 at 160 MHz it took about 3 s, measured before PR #4.
+The first boot, and every `/activate` and
 `/deactivate`, take that long. The component feeds the task watchdog during
 the first boot, and `dump_config` shows the setup time.
 
@@ -264,20 +258,20 @@ also remains in `secrets.yaml` and the ESPHome build folder on the build host.
   first failure, doubling, at most 5 min (`429`). The `Retry-After` header
   gives the seconds left. The counter lives in RAM.
 - The ESPHome web server handles one request at a time. While `/activate` or
-  `/deactivate` runs PBKDF2 (about 2 to 3 s on a classic ESP32; about 3 s on an
-  ESP32-C6 before the PBKDF2 speed-up), `/adv`, `/rec` and the web UI wait. The
+  `/deactivate` runs PBKDF2 (about 2 to 3 s on a classic ESP32, about 3 s on an
+  ESP32-C6 at 160 MHz, measured before PR #4), `/adv`, `/rec` and the web UI
+  wait. The
   back-off check runs before PBKDF2, so repeated wrong passwords cannot keep the
   server busy.
-- A stored record that fails validation (corrupt, other format, older
-  firmware) is never replaced. The server logs an error, stays inactive and
+- A stored record that fails validation (corrupt or unsupported format) is never
+  replaced. The server logs an error, stays inactive and
   answers `503`. To reset, set both the new `reset_token` and `initial_password`
   in the same build. If you change `reset_token` without `initial_password`,
   storage stays unchanged and every Tang path returns `503`. With both set,
   the record is wiped once when the configured token differs from the stored
   one. Keep the new token in later builds. You can omit the password again
   once the new record is stored. If the token slot was lost too, erase the flash.
-- Records from older firmware (single unsalted SHA-256 key derivation) do not
-  decode and are never misread.
+- Records from an unsupported format do not decode and are never misread.
 - **Replay limit.** The activation JWE is encrypted to the admin key but has
   no nonce or timestamp. Someone who captured it can replay it while the server
   is inactive and re-activate it. They do not learn any key. A challenge
@@ -308,14 +302,11 @@ on every Tang path.
 | `POST /deactivate` | deactivate (JWE body, password proof) | 404 |
 
 Request bodies are capped at 4096 bytes. POST requests must send
-`Content-Type: application/json` or `application/jwk+json` (Clevis and the demo
-script do). On ESP-IDF, current ESPHome (read in the 2026.10.2 source) delivers
-such bodies to `handleBody()` with the same request pointer and chunk index
-starting at 0; the component buffers them there. ESPHome consumes
-`application/x-www-form-urlencoded` bodies itself (for example plain
-`curl -d`), so those get a clear 400. For older ESPHome versions that never call
-`handleBody()` (checked: 2026.5.1) the component reads the body from the
-socket.
+`Content-Type: application/json`, `application/jwk+json`, or
+`application/jose+json` (Clevis and the demo script do). ESPHome 2026.12.1
+delivers these bodies to `handleBody()` with the same request pointer and chunk
+index starting at 0. A body with no `Content-Type` header is handled as form
+data and gets a clear 400 with the Content-Type hint.
 
 ### Authentication and `web_server`
 
@@ -323,11 +314,7 @@ The Tang endpoints bypass `web_server` authentication on purpose. Clevis and
 other Tang clients send plain `GET /adv` and `POST /rec/<kid>` requests. They
 cannot send HTTP Basic or Digest credentials, so with `web_server: auth:` set
 on the same server every unlock would fail with `401`. The component registers
-its handler with `add_handler_without_auth()` for this reason. That method
-exists since ESPHome 2026.3.0 (checked in the 2026.3.0, 2026.5.1, 2026.9.1
-and 2026.10.2 sources). On older ESPHome the component falls back to
-`add_handler()`, logs a warning, and `web_server` auth then also covers the
-Tang paths. Use ESPHome 2026.3.0 or later with `web_server` auth.
+its handler with `add_handler_without_auth()` for this reason.
 
 `web_server` auth still protects the other ESPHome web pages. It does not
 protect these paths:
@@ -390,7 +377,7 @@ make test-esphome   # ESPHome config validation (seed rules, mode rules)
 Sanitizers: `TANG_TEST_SANITIZE=address,undefined TANG_TEST_BUILD_DIR=build-asan make test`.
 More in the [guide](docs/guide.md).
 
-`make test` runs `tests/run.sh`. It needs cmake, a C++17 compiler, mbedTLS 3.x,
+`make test` runs `tests/run.sh`. It needs cmake, a C++17 compiler, mbedTLS 4.1.1,
 `jose`, `clevis` and `curl`. If a tool is missing and `nix` exists, the script
 re-runs itself in `nix shell`. It never skips: a missing tool is an error. Set
 `MBEDTLS_PREFIX` to use a non-Nix mbedTLS. `ctest` also works in
@@ -419,10 +406,10 @@ Clevis encrypt/decrypt through `tests/tang_shim.cpp` (same seed after restart,
   has its own ESPHome component and continues separately.
 - **Jan Cherniak** ([@cherjr](https://github.com/cherjr)) made
   `initial_password` optional after provisioning
-  ([PR #2](https://github.com/bogorad/esp32-tang/pull/2)) and fixed the
-  watchdog reset on the first boot in password mode
-  ([PR #3](https://github.com/bogorad/esp32-tang/pull/3)), with measurements on
-  classic ESP32 boards.
+  ([PR #2](https://github.com/bogorad/esp32-tang/pull/2)), fixed the watchdog
+  reset on the first boot in password mode
+  ([PR #3](https://github.com/bogorad/esp32-tang/pull/3)), and sped up PBKDF2
+  ([PR #4](https://github.com/bogorad/esp32-tang/pull/4)).
 
 ## License
 

@@ -3,51 +3,25 @@
 #include <cstring>
 #include <string>
 
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
 #include <memory>
 #include <new>
 #ifndef MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
 #define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
 #endif
-#endif
-
-#if defined(USE_ESP_IDF)
-#include <mbedtls/esp_config.h>
-#endif
 
 #include <mbedtls/base64.h>
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
 #include <mbedtls/private/bignum.h>
 #include <mbedtls/private/ecp.h>
 #include <psa/crypto.h>
-#else
-#include <mbedtls/ecdsa.h>
-#include <mbedtls/ecp.h>
-#include <mbedtls/bignum.h>
-#include <mbedtls/gcm.h>
-#include <mbedtls/md.h>
-#include <mbedtls/sha1.h>
-#include <mbedtls/sha256.h>
-#endif
 
-// mbedTLS 4.x uses PSA for random bytes, hashes, HMAC, AES-GCM, and P-256
-// key generation, export, ECDH and signing. Tang /rec still needs the full
-// ECP point.
-// mbedTLS 2.x (for example LibreTiny on rtl87xx) differs from 3.x:
-//  - mbedtls_sha1/sha256_{starts,update,finish} return void in 2.x. Since 2.7
-//    the int-returning variants are named *_ret. Before 2.7 only void exists.
-//  - MBEDTLS_PRIVATE() does not exist in 2.x; the members are public there.
-// Every other mbedTLS call in this file has the same signature in 2.x and 3.x.
-#ifndef MBEDTLS_PRIVATE
-#define MBEDTLS_PRIVATE(member) member
-#endif
+// PSA provides random bytes, hashes, HMAC, AES-GCM, and P-256 key operations.
+// Tang /rec still needs the full ECP point API.
 
 namespace tang {
 namespace {
 
 constexpr size_t kSha256BlockSize = 64;
 
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
 using Sha256Context = psa_hash_operation_t;
 void sha256_init(Sha256Context *ctx) { *ctx = psa_hash_operation_init(); }
 
@@ -202,50 +176,6 @@ bool psa_gcm_decrypt(uint8_t *plaintext, const uint8_t *ciphertext,
              PSA_SUCCESS &&
          written == len;
 }
-#else
-using Sha256Context = mbedtls_sha256_context;
-void sha256_init(Sha256Context *ctx) { mbedtls_sha256_init(ctx); }
-void sha256_free(Sha256Context *ctx) { mbedtls_sha256_free(ctx); }
-int sha256_clone(Sha256Context *dst, const Sha256Context *src) {
-  mbedtls_sha256_clone(dst, src);
-  return 0;
-}
-
-#if MBEDTLS_VERSION_NUMBER >= 0x03000000
-int sha256_starts(mbedtls_sha256_context *ctx) { return mbedtls_sha256_starts(ctx, 0); }
-int sha256_update(mbedtls_sha256_context *ctx, const uint8_t *data, size_t len) {
-  return mbedtls_sha256_update(ctx, data, len);
-}
-int sha256_finish(mbedtls_sha256_context *ctx, uint8_t *digest) { return mbedtls_sha256_finish(ctx, digest); }
-int sha1_digest(const uint8_t *data, size_t len, uint8_t *digest) { return mbedtls_sha1(data, len, digest); }
-#elif MBEDTLS_VERSION_NUMBER >= 0x02070000
-int sha256_starts(mbedtls_sha256_context *ctx) { return mbedtls_sha256_starts_ret(ctx, 0); }
-int sha256_update(mbedtls_sha256_context *ctx, const uint8_t *data, size_t len) {
-  return mbedtls_sha256_update_ret(ctx, data, len);
-}
-int sha256_finish(mbedtls_sha256_context *ctx, uint8_t *digest) { return mbedtls_sha256_finish_ret(ctx, digest); }
-int sha1_digest(const uint8_t *data, size_t len, uint8_t *digest) { return mbedtls_sha1_ret(data, len, digest); }
-#else
-int sha256_starts(mbedtls_sha256_context *ctx) {
-  mbedtls_sha256_starts(ctx, 0);
-  return 0;
-}
-int sha256_update(mbedtls_sha256_context *ctx, const uint8_t *data, size_t len) {
-  mbedtls_sha256_update(ctx, data, len);
-  return 0;
-}
-int sha256_finish(mbedtls_sha256_context *ctx, uint8_t *digest) {
-  mbedtls_sha256_finish(ctx, digest);
-  return 0;
-}
-int sha1_digest(const uint8_t *data, size_t len, uint8_t *digest) {
-  mbedtls_sha1(data, len, digest);
-  return 0;
-}
-#endif
-
-constexpr char kRngPersonalization[] = "esp32_tang_server";
-#endif
 
 // HMAC-SHA256 (RFC 2104) for many messages under one key, as in PBKDF2 and
 // HKDF-Expand. set_key() hashes the key's inner and outer pad blocks once and
@@ -347,24 +277,14 @@ void write_be32(uint8_t *buf, uint32_t val) {
 
 }  // namespace
 
-TangRngContext::TangRngContext() : initialized(false) {
-#if MBEDTLS_VERSION_NUMBER < 0x04000000
-  mbedtls_entropy_init(&entropy);
-  mbedtls_ctr_drbg_init(&ctr_drbg);
-#endif
-}
+TangRngContext::TangRngContext() : initialized(false) {}
 
 TangRngContext::~TangRngContext() {
-#if MBEDTLS_VERSION_NUMBER < 0x04000000
-  mbedtls_ctr_drbg_free(&ctr_drbg);
-  mbedtls_entropy_free(&entropy);
-#endif
   initialized = false;
 }
 
 int rng_callback(void *ctx, unsigned char *output, size_t len) {
   TangRngContext *rng = static_cast<TangRngContext *>(ctx);
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
   if (rng == nullptr) {
     return PSA_ERROR_INVALID_ARGUMENT;
   }
@@ -373,15 +293,6 @@ int rng_callback(void *ctx, unsigned char *output, size_t len) {
     return PSA_ERROR_BAD_STATE;
   }
   return psa_generate_random(output, len);
-#else
-  if (rng == nullptr || !rng->initialized) {
-    return MBEDTLS_ERR_CTR_DRBG_ENTROPY_SOURCE_FAILED;
-  }
-  // mbedtls_ctr_drbg is not thread safe; httpd and main-loop tasks may both
-  // reach this.
-  std::lock_guard<std::mutex> lock(rng->mutex);
-  return mbedtls_ctr_drbg_random(&rng->ctr_drbg, output, len);
-#endif
 }
 
 int init_rng(TangRngContext *rng) {
@@ -394,14 +305,7 @@ int init_rng(TangRngContext *rng) {
     return 0;
   }
 
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
   int ret = psa_crypto_init();
-#else
-  int ret = mbedtls_ctr_drbg_seed(
-      &rng->ctr_drbg, mbedtls_entropy_func, &rng->entropy,
-      reinterpret_cast<const unsigned char *>(kRngPersonalization),
-      std::strlen(kRngPersonalization));
-#endif
   if (ret != 0) {
     return ret;
   }
@@ -416,12 +320,6 @@ void cleanup_rng(TangRngContext *rng) {
   }
   std::lock_guard<std::mutex> lock(rng->mutex);
 
-#if MBEDTLS_VERSION_NUMBER < 0x04000000
-  mbedtls_ctr_drbg_free(&rng->ctr_drbg);
-  mbedtls_entropy_free(&rng->entropy);
-  mbedtls_entropy_init(&rng->entropy);
-  mbedtls_ctr_drbg_init(&rng->ctr_drbg);
-#endif
   rng->initialized = false;
 }
 
@@ -554,24 +452,8 @@ bool sha256_digest(const uint8_t *data, size_t data_len,
     return false;
   }
 
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
   return psa_digest(PSA_ALG_SHA_256, data, data_len, digest, kSha256DigestSize) ==
          PSA_SUCCESS;
-#else
-  Sha256Context sha_ctx;
-  sha256_init(&sha_ctx);
-
-  int ret = sha256_starts(&sha_ctx);
-  if (ret == 0 && data_len != 0) {
-    ret = sha256_update(&sha_ctx, data, data_len);
-  }
-  if (ret == 0) {
-    ret = sha256_finish(&sha_ctx, digest);
-  }
-
-  sha256_free(&sha_ctx);
-  return ret == 0;
-#endif
 }
 
 bool generate_ec_keypair(TangRngContext *rng, uint8_t pub_key[kEcPublicKeySize],
@@ -580,7 +462,6 @@ bool generate_ec_keypair(TangRngContext *rng, uint8_t pub_key[kEcPublicKeySize],
     return false;
   }
 
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
   psa_key_attributes_t attributes = PSA_KEY_ATTRIBUTES_INIT;
   psa_set_key_type(&attributes, kP256KeyType);
   psa_set_key_bits(&attributes, kEcPrivateKeySize * 8);
@@ -597,37 +478,6 @@ bool generate_ec_keypair(TangRngContext *rng, uint8_t pub_key[kEcPublicKeySize],
     return false;
   }
   return true;
-#else
-  mbedtls_ecp_group grp;
-  mbedtls_ecp_point Q;
-  mbedtls_mpi d;
-
-  mbedtls_ecp_group_init(&grp);
-  mbedtls_ecp_point_init(&Q);
-  mbedtls_mpi_init(&d);
-
-  int ret = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1);
-  if (ret == 0) {
-    ret = mbedtls_ecp_gen_keypair(&grp, &d, &Q, rng_callback, rng);
-  }
-  if (ret == 0) {
-    ret = mbedtls_mpi_write_binary(&d, priv_key, kEcPrivateKeySize);
-  }
-  if (ret == 0) {
-    ret = mbedtls_mpi_write_binary(&Q.MBEDTLS_PRIVATE(X), pub_key,
-                                   kEcPrivateKeySize);
-  }
-  if (ret == 0) {
-    ret = mbedtls_mpi_write_binary(&Q.MBEDTLS_PRIVATE(Y),
-                                   pub_key + kEcPrivateKeySize,
-                                   kEcPrivateKeySize);
-  }
-
-  mbedtls_ecp_group_free(&grp);
-  mbedtls_ecp_point_free(&Q);
-  mbedtls_mpi_free(&d);
-  return ret == 0;
-#endif
 }
 
 bool compute_ec_public_key(TangRngContext *rng,
@@ -637,41 +487,9 @@ bool compute_ec_public_key(TangRngContext *rng,
     return false;
   }
 
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
   PsaKey key;
   return key.import(kP256KeyType, 0, PSA_ALG_NONE, priv_key, kEcPrivateKeySize) &&
          export_p256_public_key(key, pub_key);
-#else
-  mbedtls_ecp_group grp;
-  mbedtls_ecp_point Q;
-  mbedtls_mpi d;
-
-  mbedtls_ecp_group_init(&grp);
-  mbedtls_ecp_point_init(&Q);
-  mbedtls_mpi_init(&d);
-
-  int ret = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1);
-  if (ret == 0) {
-    ret = mbedtls_mpi_read_binary(&d, priv_key, kEcPrivateKeySize);
-  }
-  if (ret == 0) {
-    ret = mbedtls_ecp_mul(&grp, &Q, &d, &grp.G, rng_callback, rng);
-  }
-  if (ret == 0) {
-    ret = mbedtls_mpi_write_binary(&Q.MBEDTLS_PRIVATE(X), pub_key,
-                                   kEcPrivateKeySize);
-  }
-  if (ret == 0) {
-    ret = mbedtls_mpi_write_binary(&Q.MBEDTLS_PRIVATE(Y),
-                                   pub_key + kEcPrivateKeySize,
-                                   kEcPrivateKeySize);
-  }
-
-  mbedtls_ecp_group_free(&grp);
-  mbedtls_ecp_point_free(&Q);
-  mbedtls_mpi_free(&d);
-  return ret == 0;
-#endif
 }
 
 bool compute_ecdh_shared_secret(TangRngContext *rng,
@@ -683,7 +501,6 @@ bool compute_ecdh_shared_secret(TangRngContext *rng,
     return false;
   }
 
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
   PsaKey key;
   if (!key.import(kP256KeyType, PSA_KEY_USAGE_DERIVE, PSA_ALG_ECDH, priv_key,
                   kEcPrivateKeySize)) {
@@ -700,47 +517,6 @@ bool compute_ecdh_shared_secret(TangRngContext *rng,
     return false;
   }
   return true;
-#else
-  mbedtls_ecp_group grp;
-  mbedtls_ecp_point Q;
-  mbedtls_mpi d;
-
-  mbedtls_ecp_group_init(&grp);
-  mbedtls_ecp_point_init(&Q);
-  mbedtls_mpi_init(&d);
-
-  int ret = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1);
-  if (ret == 0) {
-    ret = mbedtls_mpi_read_binary(&d, priv_key, kEcPrivateKeySize);
-  }
-  if (ret == 0) {
-    ret = mbedtls_mpi_read_binary(&Q.MBEDTLS_PRIVATE(X), peer_pub_key,
-                                  kEcPrivateKeySize);
-  }
-  if (ret == 0) {
-    ret = mbedtls_mpi_read_binary(&Q.MBEDTLS_PRIVATE(Y),
-                                  peer_pub_key + kEcPrivateKeySize,
-                                  kEcPrivateKeySize);
-  }
-  if (ret == 0) {
-    ret = mbedtls_mpi_lset(&Q.MBEDTLS_PRIVATE(Z), 1);
-  }
-  if (ret == 0) {
-    ret = mbedtls_ecp_check_pubkey(&grp, &Q);
-  }
-  if (ret == 0) {
-    ret = mbedtls_ecp_mul(&grp, &Q, &d, &Q, rng_callback, rng);
-  }
-  if (ret == 0) {
-    ret = mbedtls_mpi_write_binary(&Q.MBEDTLS_PRIVATE(X), shared_secret,
-                                   kEcPrivateKeySize);
-  }
-
-  mbedtls_ecp_group_free(&grp);
-  mbedtls_ecp_point_free(&Q);
-  mbedtls_mpi_free(&d);
-  return ret == 0;
-#endif
 }
 
 bool compute_ec_point_multiply(TangRngContext *rng,
@@ -857,7 +633,6 @@ bool sign_es256(TangRngContext *rng, const uint8_t priv_key[kEcPrivateKeySize],
     return false;
   }
 
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
   PsaKey key;
   size_t len = 0;
   const bool ok =
@@ -868,40 +643,6 @@ bool sign_es256(TangRngContext *rng, const uint8_t priv_key[kEcPrivateKeySize],
       len == kEcPublicKeySize;
   secure_zero(digest, sizeof(digest));
   return ok;
-#else
-  mbedtls_ecp_group grp;
-  mbedtls_mpi d;
-  mbedtls_mpi r;
-  mbedtls_mpi s;
-
-  mbedtls_ecp_group_init(&grp);
-  mbedtls_mpi_init(&d);
-  mbedtls_mpi_init(&r);
-  mbedtls_mpi_init(&s);
-
-  int ret = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_SECP256R1);
-  if (ret == 0) {
-    ret = mbedtls_mpi_read_binary(&d, priv_key, kEcPrivateKeySize);
-  }
-  if (ret == 0) {
-    ret = mbedtls_ecdsa_sign(&grp, &r, &s, &d, digest, sizeof(digest),
-                             rng_callback, rng);
-  }
-  if (ret == 0) {
-    ret = mbedtls_mpi_write_binary(&r, signature, kEcPrivateKeySize);
-  }
-  if (ret == 0) {
-    ret = mbedtls_mpi_write_binary(&s, signature + kEcPrivateKeySize,
-                                   kEcPrivateKeySize);
-  }
-
-  mbedtls_mpi_free(&s);
-  mbedtls_mpi_free(&r);
-  mbedtls_mpi_free(&d);
-  mbedtls_ecp_group_free(&grp);
-  secure_zero(digest, sizeof(digest));
-  return ret == 0;
-#endif
 }
 
 bool concat_kdf(uint8_t *output_key, size_t output_key_len_bytes,
@@ -968,23 +709,8 @@ bool jwe_gcm_decrypt(uint8_t *plaintext, const uint8_t *ciphertext,
     return false;
   }
 
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
   return psa_gcm_decrypt(plaintext, ciphertext, ciphertext_len, cek, cek_len,
                          iv, iv_len, tag, tag_len, aad, aad_len);
-#else
-  mbedtls_gcm_context gcm_ctx;
-  mbedtls_gcm_init(&gcm_ctx);
-
-  int ret = mbedtls_gcm_setkey(&gcm_ctx, MBEDTLS_CIPHER_ID_AES, cek, cek_len * 8);
-  if (ret == 0) {
-    ret = mbedtls_gcm_auth_decrypt(&gcm_ctx, ciphertext_len, iv, iv_len, aad,
-                                   aad_len, tag, tag_len, ciphertext,
-                                   plaintext);
-  }
-
-  mbedtls_gcm_free(&gcm_ctx);
-  return ret == 0;
-#endif
 }
 
 bool hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data,
@@ -993,23 +719,12 @@ bool hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data,
       (data == nullptr && data_len != 0)) {
     return false;
   }
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
   PsaKey imported_key;
   size_t len = 0;
   return import_hmac_sha256_key(imported_key, key, key_len) &&
          psa_mac_compute(imported_key.id, kHmacSha256Alg, data, data_len, out,
                           kSha256DigestSize, &len) == PSA_SUCCESS &&
          len == kSha256DigestSize;
-#else
-  const mbedtls_md_info_t *info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-  if (info == nullptr) {
-    return false;
-  }
-  static const uint8_t kEmpty = 0;
-  return mbedtls_md_hmac(info, key == nullptr ? &kEmpty : key, key_len,
-                         data == nullptr ? &kEmpty : data, data_len,
-                         out) == 0;
-#endif
 }
 
 bool hkdf_sha256_extract(const uint8_t *salt, size_t salt_len,
@@ -1236,24 +951,8 @@ bool encrypt_local_data_gcm(uint8_t *ciphertext, const uint8_t *plaintext,
     return false;
   }
 
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
   const bool ok = psa_gcm_encrypt(ciphertext, plaintext, data_len, key, iv,
                                   iv_len, tag, tag_len);
-#else
-  mbedtls_gcm_context gcm_ctx;
-  mbedtls_gcm_init(&gcm_ctx);
-
-  int ret = mbedtls_gcm_setkey(&gcm_ctx, MBEDTLS_CIPHER_ID_AES, key,
-                               sizeof(key) * 8);
-  if (ret == 0) {
-    ret = mbedtls_gcm_crypt_and_tag(&gcm_ctx, MBEDTLS_GCM_ENCRYPT, data_len, iv,
-                                    iv_len, nullptr, 0, plaintext, ciphertext,
-                                    tag_len, tag);
-  }
-
-  mbedtls_gcm_free(&gcm_ctx);
-  const bool ok = ret == 0;
-#endif
   secure_zero(key, sizeof(key));
   return ok;
 }

@@ -3,6 +3,10 @@
 Tang protocol behavior belongs in the shared core. Platform behavior belongs in
 thin adapters.
 
+The supported target is a classic ESP32 or ESP32-C6 using ESP-IDF 6.1.1 or
+later and ESPHome 2026.12.1 or later. Users of other chips or older versions
+must use the git tag `before-idf61-only`.
+
 The shared core should expose HTTP-independent operations. Adapters translate
 their platform request, response, storage, clock, and lifecycle APIs into those
 operations.

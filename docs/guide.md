@@ -4,6 +4,10 @@ This guide explains the idea, the two server modes, the ESPHome setup, the
 Clevis client side, and the usual problems. All host names and addresses here
 are placeholders (`tang1.lan`, `192.0.2.10`). Replace them with your own.
 
+Use a classic ESP32 or ESP32-C6 with ESP-IDF 6.1.1 or later and ESPHome
+2026.12.1 or later. Users of other chips or older versions must use the git tag
+`before-idf61-only`.
+
 ## 1. Tang and Clevis in plain words
 
 - **Tang** is a small HTTP server. It holds a private key and does one job:
@@ -230,7 +234,7 @@ make test           # host tests: core, crypto vectors, jose, real Clevis round 
 make test-esphome   # ESPHome config validation (needs esphome)
 ```
 
-- `make test` runs `tests/run.sh`. It needs cmake, a C++17 compiler, mbedTLS 3.x,
+- `make test` runs `tests/run.sh`. It needs cmake, a C++17 compiler, mbedTLS 4.1.1,
   `jose`, `clevis` and `curl`. If a tool is missing and `nix` exists, it
   re-runs itself in `nix shell`. Otherwise a missing tool is an error.
 - Sanitizers: `TANG_TEST_SANITIZE=address,undefined TANG_TEST_BUILD_DIR=build-asan make test`
@@ -243,13 +247,12 @@ make test-esphome   # ESPHome config validation (needs esphome)
 |---|---|
 | `403` on `/adv` or `/rec/<kid>` | Password mode and the server is inactive. Activate it, or use unattended mode. |
 | `404` on `/pub`, `/activate`, `/deactivate` | Unattended mode has no such endpoints. The admin endpoints exist only in password mode. |
-| `401` on `/adv` or `/rec/<kid>` | `web_server` has `auth:` and ESPHome is older than 2026.3.0. Clevis cannot send credentials. Use ESPHome 2026.3.0 or later: the component then registers the Tang endpoints without `web_server` auth (`add_handler_without_auth()`). Restrict access to the device at the network level instead. |
 | `404` on `/adv/<thp>` | The thumbprint is not a key of this server (wrong or rotated key). `404` on `/rec/<kid>`: the key id is not active. Re-bind with `clevis luks regen`. |
 | `405` | Wrong HTTP method (for example `GET /deactivate`). |
 | `503` | The core did not start. Read the device log. In password mode, provision a blank device with a password build. If the stored record fails validation, see `reset_token` in the README. |
 | `429` | Too many wrong passwords. Wait for the back-off (at most 5 min). `Retry-After` gives the seconds left. |
 | Trailing slash or `//adv` fails | Fixed. Paths are normalized before routing. Update the firmware. |
 | POST works with Clevis but not with `curl -d` | ESPHome consumes form-encoded bodies. Send `Content-Type: application/json`. |
-| ESPHome before 2026.8 | The component reads the POST body from the socket when ESPHome never calls `handleBody()`. Works, but 2026.8 or later is better. |
+| POST body is rejected | Send `Content-Type: application/json`, `application/jwk+json`, or `application/jose+json`. |
 | Device reboots every 15 min | Home Assistant is absent. Set `reboot_timeout: 0s` for `api:` and `wifi:`. |
 | Build fails on flash size | The app partition is full. Remove other components (Bluetooth proxy, extra sensors). |

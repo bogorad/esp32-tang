@@ -536,7 +536,7 @@ TEST(corrupt_record_does_not_reinitialize) {
 TEST(legacy_or_foreign_record_fails_clearly) {
   tt::MockStorage s;
   s.has_blob = true;
-  s.blob.assign(110, 0x7e);  // not our magic: e.g. record from older firmware
+  s.blob.assign(110, 0x7e);  // not our magic: e.g. a different record format
   s.has_token = true;
   s.token = 0;
   tt::MockClock clock;

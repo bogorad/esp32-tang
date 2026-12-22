@@ -73,8 +73,7 @@ TEST(hmac_sha256_empty_and_long_keys) {
 
 TEST(gcm_tag_lengths) {
   const auto supports_tag = [](size_t len) {
-    return MBEDTLS_VERSION_NUMBER < 0x04000000 || len == 4 || len == 8 ||
-           len >= 12;
+    return len == 4 || len == 8 || len >= 12;
   };
   const uint8_t key[tang::kAes128KeySize] = {};
   const uint8_t iv[tang::kGcmIvSize] = {};

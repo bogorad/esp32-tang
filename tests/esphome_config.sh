@@ -31,6 +31,7 @@ SECRETS
 # case <name> <expect: ok|fail> <expected-message-fragment> <tang_server yaml body> [extra top-level yaml]
 case_run() {
   local name="$1" expect="$2" fragment="$3" body="$4" extra="${5:-}"
+  local board="${6:-esp32dev}" framework="${7:-esp-idf}"
   local dir="$work/$name"
   mkdir -p "$dir" || return 1
   cp "$work/secrets.yaml" "$dir/secrets.yaml"
@@ -38,9 +39,9 @@ case_run() {
 esphome:
   name: t
 esp32:
-  board: esp32dev
+  board: $board
   framework:
-    type: esp-idf
+    type: $framework
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
@@ -73,6 +74,14 @@ YAML
 
 case_run unattended_ok ok "" "  unattended: true
   seed: \"$good_seed\""
+case_run esp32_ok ok "" "  unattended: true
+  seed: \"$good_seed\"" "" esp32dev esp-idf
+case_run esp32c6_ok ok "" "  unattended: true
+  seed: \"$good_seed\"" "" esp32-c6-devkitm-1 esp-idf
+case_run esp32s3_rejected fail "only available on ESP32, ESP32C6" "  unattended: true
+  seed: \"$good_seed\"" "" esp32-s3-devkitc-1 esp-idf
+case_run arduino_rejected fail "incompatible with ESP32 using arduino framework" "  unattended: true
+  seed: \"$good_seed\"" "" esp32dev arduino
 case_run unattended_old_seeds_ok ok "" "  unattended: true
   seed: \"$good_seed\"
   old_seeds:

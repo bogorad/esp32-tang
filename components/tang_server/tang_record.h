@@ -18,9 +18,8 @@
 // payload: admin private key (32) | ciphertext (32) | tag (16) | iv (12) |
 //          pbkdf2 salt (16) | pbkdf2 iterations (4, little endian)
 //
-// Records written by older firmware (unsalted SHA-256 key derivation, other
-// magic or layout) never decode: they return kBadMagic or kUnsupportedVersion
-// and are never interpreted.
+// Records with a different key derivation, magic, or layout never decode: they
+// return kBadMagic or kUnsupportedVersion and are never interpreted.
 
 struct TangEncryptedKeyRecord {
   uint8_t ciphertext[tang::kEcPrivateKeySize];

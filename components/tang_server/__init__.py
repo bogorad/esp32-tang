@@ -9,6 +9,7 @@ import re
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome import automation
+from esphome.components import esp32
 from esphome.const import CONF_ID
 
 CONF_INITIAL_PASSWORD = "initial_password"
@@ -109,6 +110,8 @@ def _validate_modes(config):
     return config
 
 
+# Supported targets are classic ESP32 and ESP32-C6 on ESP-IDF 6.1.1+ and
+# ESPHome 2026.12.1+.
 CONFIG_SCHEMA = cv.All(
     cv.Schema(
         {
@@ -127,6 +130,12 @@ CONFIG_SCHEMA = cv.All(
         }
     ).extend(cv.COMPONENT_SCHEMA),
     _validate_modes,
+    cv.require_esphome_version(2026, 12, 1),
+    cv.require_framework_version(esp_idf=cv.Version(6, 1, 1)),
+    esp32.only_on_variant(
+        supported=[esp32.VARIANT_ESP32, esp32.VARIANT_ESP32C6],
+        msg_prefix="tang_server",
+    ),
 )
 
 

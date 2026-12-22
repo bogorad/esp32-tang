@@ -1,5 +1,10 @@
 # LUKS boot test
 
+The test uses the supported ESP32 Tang host core with mbedTLS 4.1.1. The
+component target is a classic ESP32 or ESP32-C6 with ESP-IDF 6.1.1 or later and
+ESPHome 2026.12.1 or later. Users of other chips or older versions must use the
+git tag `before-idf61-only`.
+
 This test boots a NixOS root on LUKS with the systemd initrd and
 `boot.initrd.clevis`. With Tang online, the host shim must serve a successful
 `/rec/` request and a stage-2 unit must verify that `/` is ext4 on
@@ -64,7 +69,7 @@ Use a dedicated scratch directory for each TAP when you run tests in parallel.
 ## How it works
 
 1. Nix uses the nixpkgs revision in `flake.lock` without updating it. CMake
-   builds the existing Tang shim with mbedTLS 3. The shim uses a fixed test
+   builds the existing Tang shim with mbedTLS 4.1.1. The shim uses a fixed test
    seed for its unattended P-256 keys. A TCP relay listens on the host TAP
    address because the shim itself listens only on loopback.
 2. The driver fetches `/adv` from the local relay and calculates the signing

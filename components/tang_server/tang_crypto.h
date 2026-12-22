@@ -7,8 +7,7 @@
 
 #include <mbedtls/version.h>
 #if MBEDTLS_VERSION_NUMBER < 0x04000000
-#include <mbedtls/ctr_drbg.h>
-#include <mbedtls/entropy.h>
+#error "ESP32 Tang requires mbedTLS 4 or later"
 #endif
 
 #include "tang_platform.h"
@@ -29,10 +28,6 @@ enum class ThumbprintHash { kSha1, kSha256 };
 using TangRandomFunc = int (*)(void *ctx, unsigned char *output, size_t len);
 
 struct TangRngContext {
-#if MBEDTLS_VERSION_NUMBER < 0x04000000
-  mbedtls_entropy_context entropy;
-  mbedtls_ctr_drbg_context ctr_drbg;
-#endif
   bool initialized;
   std::mutex mutex;  // serializes access to this RNG context across tasks
 
@@ -71,8 +66,8 @@ bool compute_ec_point_multiply(TangRngContext *rng,
                                const uint8_t peer_pub_key[kEcPublicKeySize],
                                const uint8_t priv_key[kEcPrivateKeySize],
                                uint8_t output_pub_key[kEcPublicKeySize]);
-// RFC 7638 JWK thumbprint, base64url without padding. Clevis 17+ uses SHA-256
-// for the JWE "kid"; older clients and tangd's own tools also use SHA-1.
+// RFC 7638 JWK thumbprint, base64url without padding. Clevis uses SHA-256 for
+// the JWE "kid"; tangd and some clients also use SHA-1.
 bool compute_ec_jwk_thumbprint(const uint8_t pub_key[kEcPublicKeySize],
                                ThumbprintHash hash, char *output,
                                size_t output_size, size_t *output_len);
