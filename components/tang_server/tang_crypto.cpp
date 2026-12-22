@@ -45,6 +45,8 @@
 namespace tang {
 namespace {
 
+constexpr size_t kSha256BlockSize = 64;
+
 #if MBEDTLS_VERSION_NUMBER >= 0x04000000
 using Sha256Context = psa_hash_operation_t;
 void sha256_init(Sha256Context *ctx) { *ctx = psa_hash_operation_init(); }
@@ -64,6 +66,9 @@ int sha256_finish(Sha256Context *ctx, uint8_t *digest) {
   return psa_hash_finish(ctx, digest, kSha256DigestSize, &len);
 }
 void sha256_free(Sha256Context *ctx) { psa_hash_abort(ctx); }
+int sha256_clone(Sha256Context *dst, const Sha256Context *src) {
+  return psa_hash_clone(src, dst);
+}
 
 int psa_digest(psa_algorithm_t alg, const uint8_t *data, size_t len,
                uint8_t *digest, size_t digest_size) {
@@ -125,7 +130,6 @@ bool import_hmac_sha256_key(PsaKey &key, const uint8_t *data, size_t len) {
     return key.import(PSA_KEY_TYPE_HMAC, PSA_KEY_USAGE_SIGN_MESSAGE,
                       kHmacSha256Alg, &empty_key, sizeof(empty_key));
   }
-  constexpr size_t kSha256BlockSize = 64;
   if (len <= kSha256BlockSize) {
     return key.import(PSA_KEY_TYPE_HMAC, PSA_KEY_USAGE_SIGN_MESSAGE,
                       kHmacSha256Alg, data, len);
@@ -202,6 +206,10 @@ bool psa_gcm_decrypt(uint8_t *plaintext, const uint8_t *ciphertext,
 using Sha256Context = mbedtls_sha256_context;
 void sha256_init(Sha256Context *ctx) { mbedtls_sha256_init(ctx); }
 void sha256_free(Sha256Context *ctx) { mbedtls_sha256_free(ctx); }
+int sha256_clone(Sha256Context *dst, const Sha256Context *src) {
+  mbedtls_sha256_clone(dst, src);
+  return 0;
+}
 
 #if MBEDTLS_VERSION_NUMBER >= 0x03000000
 int sha256_starts(mbedtls_sha256_context *ctx) { return mbedtls_sha256_starts(ctx, 0); }
@@ -239,72 +247,95 @@ int sha1_digest(const uint8_t *data, size_t len, uint8_t *digest) {
 constexpr char kRngPersonalization[] = "esp32_tang_server";
 #endif
 
-// Keep one HMAC key for all blocks and iterations of a derivation.
+// HMAC-SHA256 (RFC 2104) for many messages under one key, as in PBKDF2 and
+// HKDF-Expand. set_key() hashes the key's inner and outer pad blocks once and
+// keeps the two SHA-256 states. Each MAC copies them, so a message of up to
+// 55 bytes costs two SHA-256 compressions. A library HMAC operation also
+// hashes both pad blocks for every message, which doubles the work, and on
+// PSA each operation also looks up the key and sets up a driver context.
 class HmacSha256 {
  public:
   HmacSha256() {
-#if MBEDTLS_VERSION_NUMBER < 0x04000000
-    mbedtls_md_init(&context_);
-#endif
+    sha256_init(&inner_);
+    sha256_init(&outer_);
+    sha256_init(&operation_);
   }
   HmacSha256(const HmacSha256 &) = delete;
   HmacSha256 &operator=(const HmacSha256 &) = delete;
 
   ~HmacSha256() {
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
-    psa_mac_abort(&operation_);
-#else
-    mbedtls_md_free(&context_);
-#endif
+    sha256_free(&operation_);
+    sha256_free(&inner_);
+    sha256_free(&outer_);
   }
 
   bool set_key(const uint8_t *key, size_t len) {
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
-    return import_hmac_sha256_key(key_, key, len);
-#else
-    const auto *info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
-    static const uint8_t kEmpty = 0;
-    return info != nullptr && mbedtls_md_setup(&context_, info, 1) == 0 &&
-           mbedtls_md_hmac_starts(&context_, key == nullptr ? &kEmpty : key,
-                                  len) == 0;
-#endif
+    // RFC 2104: hash a key longer than the block, then pad it with zeros.
+    uint8_t key_block[kSha256BlockSize] = {};
+    bool ok = true;
+    if (len > sizeof(key_block)) {
+      ok = sha256_digest(key, len, key_block);
+    } else if (len != 0) {
+      std::memcpy(key_block, key, len);
+    }
+    ok = ok && save_pad_state(&inner_, key_block, 0x36) &&
+         save_pad_state(&outer_, key_block, 0x5c);
+    secure_zero(key_block, sizeof(key_block));
+    return ok;
   }
 
-  bool start() {
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
-    return psa_mac_sign_setup(&operation_, key_.id, kHmacSha256Alg) ==
-           PSA_SUCCESS;
-#else
-    return mbedtls_md_hmac_reset(&context_) == 0;
-#endif
-  }
+  bool start() { return restart_from(inner_); }
 
   bool update(const uint8_t *data, size_t len) {
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
-    return psa_mac_update(&operation_, data, len) == PSA_SUCCESS;
-#else
-    return mbedtls_md_hmac_update(&context_, data, len) == 0;
-#endif
+    return sha256_update(&operation_, data, len) == 0;
   }
 
   bool finish(uint8_t *out) {
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
-    size_t len = 0;
-    return psa_mac_sign_finish(&operation_, out, kSha256DigestSize, &len) ==
-               PSA_SUCCESS &&
-           len == kSha256DigestSize;
-#else
-    return mbedtls_md_hmac_finish(&context_, out) == 0;
-#endif
+    uint8_t inner_hash[kSha256DigestSize];
+    const bool ok = sha256_finish(&operation_, inner_hash) == 0 &&
+                    restart_from(outer_) &&
+                    sha256_update(&operation_, inner_hash,
+                                  sizeof(inner_hash)) == 0 &&
+                    sha256_finish(&operation_, out) == 0;
+    secure_zero(inner_hash, sizeof(inner_hash));
+    sha256_free(&operation_);
+    sha256_init(&operation_);
+    return ok;
   }
 
  private:
-#if MBEDTLS_VERSION_NUMBER >= 0x04000000
-  PsaKey key_;
-  psa_mac_operation_t operation_ = PSA_MAC_OPERATION_INIT;
-#else
-  mbedtls_md_context_t context_;
-#endif
+  // Stores the SHA-256 state after one block (key block XOR pad). The state
+  // is kept as a copy of the operation that hashed the block: on a classic
+  // ESP32 that operation holds the hardware SHA engine, and freeing it
+  // releases the engine. The copy is a software state.
+  static bool save_pad_state(Sha256Context *state,
+                             const uint8_t key_block[kSha256BlockSize],
+                             uint8_t pad) {
+    uint8_t block[kSha256BlockSize];
+    for (size_t i = 0; i < sizeof(block); ++i) {
+      block[i] = key_block[i] ^ pad;
+    }
+    sha256_free(state);
+    sha256_init(state);
+    Sha256Context operation;
+    sha256_init(&operation);
+    const bool ok = sha256_starts(&operation) == 0 &&
+                    sha256_update(&operation, block, sizeof(block)) == 0 &&
+                    sha256_clone(state, &operation) == 0;
+    sha256_free(&operation);
+    secure_zero(block, sizeof(block));
+    return ok;
+  }
+
+  bool restart_from(const Sha256Context &state) {
+    sha256_free(&operation_);
+    sha256_init(&operation_);
+    return sha256_clone(&operation_, &state) == 0;
+  }
+
+  Sha256Context inner_;
+  Sha256Context outer_;
+  Sha256Context operation_;
 };
 
 void write_be32(uint8_t *buf, uint32_t val) {

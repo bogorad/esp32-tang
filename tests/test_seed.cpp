@@ -1,5 +1,9 @@
 // Seed derivation, HKDF/PBKDF2 vectors, record codec, body buffer.
+#include <algorithm>
 #include <cstring>
+#include <random>
+#include <string>
+#include <vector>
 
 #include "tang_body_buffer.h"
 #include "tang_crypto.h"
@@ -47,6 +51,144 @@ TEST(pbkdf2_known_answers) {
   CHECK_EQ(run(1), std::string("120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"));
   CHECK_EQ(run(2), std::string("ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"));
   CHECK_EQ(run(4096), std::string("c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"));
+}
+
+namespace {
+
+std::vector<uint8_t> bytes(const char *s, size_t len) {
+  return std::vector<uint8_t>(s, s + len);
+}
+
+std::vector<uint8_t> byte_range(uint8_t first, size_t len) {
+  std::vector<uint8_t> v(len);
+  for (size_t i = 0; i < len; ++i) v[i] = static_cast<uint8_t>(first + i);
+  return v;
+}
+
+std::string pbkdf2_hex(const std::vector<uint8_t> &pw,
+                       const std::vector<uint8_t> &salt, uint32_t iters,
+                       size_t len) {
+  std::vector<uint8_t> out(len);
+  if (!tang::pbkdf2_hmac_sha256(pw.data(), pw.size(), salt.data(), salt.size(),
+                                iters, out.data(), out.size())) {
+    return "pbkdf2 failed";
+  }
+  return tt::hex_encode(out.data(), out.size());
+}
+
+// PBKDF2 (RFC 8018) with one complete library HMAC (tang::hmac_sha256) per
+// iteration, as the implementation did before it kept the HMAC pad states.
+bool reference_pbkdf2(const std::vector<uint8_t> &pw,
+                      const std::vector<uint8_t> &salt, uint32_t iters,
+                      uint8_t *out, size_t out_len) {
+  size_t produced = 0;
+  for (uint32_t block = 1; produced < out_len; ++block) {
+    std::vector<uint8_t> msg = salt;
+    for (int shift = 24; shift >= 0; shift -= 8) {
+      msg.push_back(static_cast<uint8_t>(block >> shift));
+    }
+    uint8_t u[32], next[32], acc[32];
+    if (!tang::hmac_sha256(pw.data(), pw.size(), msg.data(), msg.size(), u)) {
+      return false;
+    }
+    std::memcpy(acc, u, sizeof(acc));
+    for (uint32_t i = 1; i < iters; ++i) {
+      if (!tang::hmac_sha256(pw.data(), pw.size(), u, sizeof(u), next)) {
+        return false;
+      }
+      std::memcpy(u, next, sizeof(u));
+      for (size_t j = 0; j < sizeof(acc); ++j) acc[j] ^= u[j];
+    }
+    const size_t n = std::min(out_len - produced, sizeof(acc));
+    std::memcpy(out + produced, acc, n);
+    produced += n;
+  }
+  return true;
+}
+
+}  // namespace
+
+// RFC 7914 section 11, and the usual PBKDF2-HMAC-SHA256 counterparts of the
+// RFC 6070 cases (long inputs, NUL bytes, outputs that are not a multiple of
+// 32 bytes). The others cover HMAC keys of 0, 64, 65 and 100 bytes (longer
+// than a block: hashed first) and a message longer than one block. Expected
+// values from Python hashlib.pbkdf2_hmac (OpenSSL).
+TEST(pbkdf2_rfc7914_and_key_length_vectors) {
+  CHECK_EQ(pbkdf2_hex(bytes("passwd", 6), bytes("salt", 4), 1, 64),
+           std::string("55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"
+                       "49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783"));
+  CHECK_EQ(pbkdf2_hex(bytes("Password", 8), bytes("NaCl", 4), 80000, 64),
+           std::string("4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56"
+                       "a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d"));
+  CHECK_EQ(pbkdf2_hex(bytes("passwordPASSWORDpassword", 24),
+                      bytes("saltSALTsaltSALTsaltSALTsaltSALTsalt", 36), 4096, 40),
+           std::string("348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1"
+                       "c635518c7dac47e9"));
+  CHECK_EQ(pbkdf2_hex(bytes("pass\0word", 9), bytes("sa\0lt", 5), 4096, 16),
+           std::string("89b69d0516f829893c696226650a8687"));
+  CHECK_EQ(pbkdf2_hex({}, bytes("salt", 4), 2, 32),
+           std::string("62384466264daadc4144018c6bd864648272b34da8980d31521ffcce92ae003b"));
+  CHECK_EQ(pbkdf2_hex(std::vector<uint8_t>(64, 'p'), bytes("salt", 4), 2, 32),
+           std::string("da45f9b3e39e006a52e97a707dfbc480b65073637b7289176bf8f8f00628b83c"));
+  CHECK_EQ(pbkdf2_hex(std::vector<uint8_t>(65, 'p'), bytes("salt", 4), 2, 32),
+           std::string("6f3553a14dcf0e73271c6e26ca06693c24a7d8c0092da9dd4252f8013d559608"));
+  CHECK_EQ(pbkdf2_hex(byte_range(0, 100), byte_range(0, 80), 3, 70),
+           std::string("d421edfd4a33fd9e1e3aae5331d7b095c0dac345747939582de77fa99b48a1d5"
+                       "468c686751c1a6a4b0a0db48a2899fc4eb0c64affef726838ebb42097f1c1d23"
+                       "0e4cfebf24c0"));
+}
+
+// Byte-identical to one library HMAC per iteration for random inputs, so
+// records written before the pad states were kept still decrypt.
+TEST(pbkdf2_matches_per_iteration_hmac_reference) {
+  std::mt19937 rng(20261221);
+  auto pick = [&](size_t lo, size_t hi) {
+    return std::uniform_int_distribution<size_t>(lo, hi)(rng);
+  };
+  int compared = 0;
+  for (int n = 0; n < 200; ++n) {
+    std::vector<uint8_t> pw(pick(0, 150)), salt(pick(1, 150));
+    for (auto &b : pw) b = static_cast<uint8_t>(pick(0, 255));
+    for (auto &b : salt) b = static_cast<uint8_t>(pick(0, 255));
+    const auto iters = static_cast<uint32_t>(pick(1, 40));
+    const size_t len = pick(1, 100);
+    std::vector<uint8_t> got(len), want(len);
+    REQUIRE(tang::pbkdf2_hmac_sha256(pw.data(), pw.size(), salt.data(),
+                                     salt.size(), iters, got.data(), len));
+    REQUIRE(reference_pbkdf2(pw, salt, iters, want.data(), len));
+    CHECK(got == want);
+    ++compared;
+  }
+  CHECK_EQ(compared, 200);
+}
+
+// HKDF-Expand uses the same keyed HMAC; RFC 5869 cases 2 (inputs longer than
+// a block) and 3 (empty salt and info).
+TEST(hkdf_rfc5869_cases_2_and_3) {
+  uint8_t prk[32];
+  uint8_t okm[82];
+  const auto ikm2 = byte_range(0x00, 80);
+  const auto salt2 = byte_range(0x60, 80);
+  const auto info2 = byte_range(0xb0, 80);
+  REQUIRE(tang::hkdf_sha256_extract(salt2.data(), salt2.size(), ikm2.data(),
+                                    ikm2.size(), prk));
+  CHECK_EQ(tt::hex_encode(prk, 32),
+           std::string("06a6b88c5853361a06104c9ceb35b45cef760014904671014a193f40c15fc244"));
+  REQUIRE(tang::hkdf_sha256_expand(prk, info2.data(), info2.size(), okm, 82));
+  CHECK_EQ(tt::hex_encode(okm, 82),
+           std::string("b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c"
+                       "59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71"
+                       "cc30c58179ec3e87c14c01d5c1f3434f1d87"));
+
+  uint8_t ikm3[22];
+  std::memset(ikm3, 0x0b, sizeof(ikm3));
+  REQUIRE(tang::hkdf_sha256_extract(nullptr, 0, ikm3, sizeof(ikm3), prk));
+  CHECK_EQ(tt::hex_encode(prk, 32),
+           std::string("19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04"));
+  REQUIRE(tang::hkdf_sha256_expand(prk, nullptr, 0, okm, 42));
+  CHECK_EQ(tt::hex_encode(okm, 42),
+           std::string("8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d"
+                       "9d201395faa4b61a96c8"));
 }
 
 TEST(pbkdf2_progress_ticks_and_result_is_unchanged) {
