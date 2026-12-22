@@ -107,11 +107,12 @@ Experimental. Verified on a host (see Tests): the core against mbedTLS 3.x,
 `jose`, and a real Clevis encrypt/decrypt round trip. Verified on hardware:
 ESP32-C6 (M5Stack NanoC6) and classic ESP32 (M5Stack Atom), ESPHome 2026.9.1,
 ESP-IDF framework. On the C6 with Bluetooth proxy and web server the app used
-about 87% of a 1.75 MB app partition. Password mode on two classic ESP32
-boards (M5Stack Atom, ESPHome 2026.12.2): the first boot took 6.4 and 7.9 s,
-and `/activate` and `/deactivate` 7 to 9 s each (measured by `@cherjr`).
-Password mode on one ESP32-C6 (M5Stack NanoC6, ESPHome 2026.12.2): about 3 s
-for each of these steps (see
+about 87% of a 1.75 MB app partition. Password mode on three classic ESP32
+boards (M5Stack Atom, ESPHome 2026.12.2): `/activate` and `/deactivate` took
+2.1 to 3.2 s each, and creating the keys at boot 2.5 s on two of them
+(measured by `@cherjr`). Password mode on one ESP32-C6 (M5Stack NanoC6,
+ESPHome 2026.12.2): about 3 s for each of these steps, measured before the
+PBKDF2 speed-up (see
 [Provisioning and runtime images](#provisioning-and-runtime-images)). Do a
 live Clevis test on your device before you rely on it.
 
@@ -224,10 +225,11 @@ exchange key is encrypted with a key from the password using
 **PBKDF2-HMAC-SHA256, random 16-byte salt, 20000 iterations**. Both keys are
 stored in ESPHome preferences in a versioned record (magic, version, length,
 SHA-256 checksum). On a classic ESP32 at 240 MHz (ESPHome 2026.12.2) the key
-derivation takes about 6 to 9 s, and on an ESP32-C6 at 160 MHz about 3 s. The
-first boot, and every `/activate` and `/deactivate`, take that long. The
-component feeds the task watchdog during the first boot, and `dump_config`
-shows the setup time.
+derivation takes about 2 to 3 s. On an ESP32-C6 at 160 MHz it took about 3 s
+before the PBKDF2 speed-up (HMAC pad blocks hashed once per derivation); it
+was not measured again. The first boot, and every `/activate` and
+`/deactivate`, take that long. The component feeds the task watchdog during
+the first boot, and `dump_config` shows the setup time.
 
 The build succeeds without `initial_password`, but a blank device then does
 not start the Tang server. Every Tang path returns `503`. Only the device log
@@ -262,9 +264,10 @@ also remains in `secrets.yaml` and the ESPHome build folder on the build host.
   first failure, doubling, at most 5 min (`429`). The `Retry-After` header
   gives the seconds left. The counter lives in RAM.
 - The ESPHome web server handles one request at a time. While `/activate` or
-  `/deactivate` runs PBKDF2 (7 to 9 s on a classic ESP32, about 3 s on an
-  ESP32-C6), `/adv`, `/rec` and the web UI wait. The back-off check runs before
-  PBKDF2, so repeated wrong passwords cannot keep the server busy.
+  `/deactivate` runs PBKDF2 (about 2 to 3 s on a classic ESP32; about 3 s on an
+  ESP32-C6 before the PBKDF2 speed-up), `/adv`, `/rec` and the web UI wait. The
+  back-off check runs before PBKDF2, so repeated wrong passwords cannot keep the
+  server busy.
 - A stored record that fails validation (corrupt, other format, older
   firmware) is never replaced. The server logs an error, stays inactive and
   answers `503`. To reset, set both the new `reset_token` and `initial_password`
@@ -394,7 +397,8 @@ re-runs itself in `nix shell`. It never skips: a missing tool is an error. Set
 `build-tests/` after a run.
 
 What is covered: seed derivation (deterministic, distinct, pinned known
-answers), HKDF and PBKDF2 vectors, SHA-1 and SHA-256 thumbprints against
+answers), HKDF and PBKDF2 vectors, PBKDF2 against one library HMAC per
+iteration on random inputs, SHA-1 and SHA-256 thumbprints against
 `jose jwk thp`, `/adv` JWS verified by `jose jws ver`, ECMR recovery against an
 independent `jose jwk exc`, invalid client points, deactivate with a wrong
 password, corrupt and foreign records, reset token, body buffer reset, and

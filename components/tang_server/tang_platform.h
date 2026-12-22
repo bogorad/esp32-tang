@@ -22,9 +22,9 @@ class TangLogger {
 
 // Long computations (P-256 key generation, PBKDF2 with tens of thousands of
 // iterations) call tick() between steps: after each key generation, every
-// tang::kPbkdf2TickIterations PBKDF2 iterations (about 200 ms on a classic
-// ESP32 at 240 MHz) and before the new record is written. An adapter can feed
-// a task watchdog or yield there.
+// tang::kPbkdf2TickIterations PBKDF2 iterations (about 50 to 70 ms on a
+// classic ESP32 at 240 MHz) and before the new record is written. An adapter
+// can feed a task watchdog or yield there.
 // tick() runs on whatever thread called into the core, with no core lock held:
 // the thread that runs setup(), or a request thread (/activate, /deactivate)
 // while other threads keep calling the core.
