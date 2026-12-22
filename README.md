@@ -40,7 +40,7 @@ Modes and protocol:
   `/activate` and `/deactivate`. `@cherjr` found the cause, wrote the fix and
   measured it on two classic ESP32 boards.
 - **PBKDF2 speed-up** (PR #4 by `@cherjr`). The first key setup took 2.5 s on
-  two classic ESP32 boards.
+  two classic ESP32 boards. On one ESP32-C6 it went from 3.0 s to 1.6 s.
 - **SHA-1 and SHA-256 key IDs** on `/adv/<thp>` and `/rec/<kid>`. Clevis 17 and
   later use SHA-256.
 - **Request path normalization**: Clevis URLs with a trailing slash and
@@ -106,8 +106,8 @@ about 87% of a 1.75 MB app partition. Password mode on three classic ESP32
 boards (M5Stack Atom, ESPHome 2026.12.2): `/activate` and `/deactivate` took
 2.1 to 3.2 s each, and creating the keys at boot 2.5 s on two of them
 (measured by `@cherjr`). Password mode on one ESP32-C6 (M5Stack NanoC6,
-ESPHome 2026.12.2): about 3 s for each of these steps at 160 MHz, measured
-before PR #4 (see
+ESPHome 2026.12.2): first key setup 1.6 s at 160 MHz, `/activate`
+and `/deactivate` 1.9 to 2.6 s over Wi-Fi, one run (see
 [Provisioning and runtime images](#provisioning-and-runtime-images)). Do a
 live Clevis test on your device before you rely on it.
 
@@ -220,7 +220,7 @@ exchange key is encrypted with a key from the password using
 **PBKDF2-HMAC-SHA256, random 16-byte salt, 20000 iterations**. Both keys are
 stored in ESPHome preferences in a versioned record (magic, version, length,
 SHA-256 checksum). On a classic ESP32 at 240 MHz the key derivation takes about
-2 to 3 s. On an ESP32-C6 at 160 MHz it took about 3 s, measured before PR #4.
+2 to 3 s. On an ESP32-C6 at 160 MHz it takes about 1.3 to 1.6 s.
 The first boot, and every `/activate` and
 `/deactivate`, take that long. The component feeds the task watchdog during
 the first boot, and `dump_config` shows the setup time.
@@ -258,8 +258,8 @@ also remains in `secrets.yaml` and the ESPHome build folder on the build host.
   first failure, doubling, at most 5 min (`429`). The `Retry-After` header
   gives the seconds left. The counter lives in RAM.
 - The ESPHome web server handles one request at a time. While `/activate` or
-  `/deactivate` runs PBKDF2 (about 2 to 3 s on a classic ESP32, about 3 s on an
-  ESP32-C6 at 160 MHz, measured before PR #4), `/adv`, `/rec` and the web UI
+  `/deactivate` runs PBKDF2 (about 2 to 3 s on a classic ESP32, about 1.3 to 1.6 s
+  on an ESP32-C6 at 160 MHz), `/adv`, `/rec` and the web UI
   wait. The
   back-off check runs before PBKDF2, so repeated wrong passwords cannot keep the
   server busy.
