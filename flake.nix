@@ -12,6 +12,7 @@
       let
         pkgs = nixpkgs.legacyPackages.${system};
         supportsLuksTest = system == "x86_64-linux";
+        mbedtls4 = import ./tests/nix/mbedtls4.nix { inherit pkgs; };
         luks = import ./tests/luks { inherit nixpkgs system; };
         luksBootstrapTools = with pkgs; [ bash coreutils iproute2 ripgrep util-linux ];
         luksTest = pkgs.writeShellScript "luks-test" ''
@@ -31,19 +32,21 @@
             gnumake
             jose
             jq
-            mbedtls
+            mbedtls4
           ]) ++ pkgs.lib.optionals supportsLuksTest (luksBootstrapTools ++ [ pkgs.firecracker pkgs.socat ]);
 
-          MBEDTLS_PREFIX = "${pkgs.lib.getDev pkgs.mbedtls}";
+          MBEDTLS_PREFIX = "${pkgs.lib.getDev mbedtls4}";
           FORCE_COLOR = "1";
           LANG = "C.UTF-8";
           LC_ALL = "C.UTF-8";
         };
-      } // pkgs.lib.optionalAttrs supportsLuksTest {
         packages = {
+          mbedtls4 = mbedtls4;
+        } // pkgs.lib.optionalAttrs supportsLuksTest {
           luks-host = luks.host;
           luks-vm = luks.vm;
         };
+      } // pkgs.lib.optionalAttrs supportsLuksTest {
         apps.luks-test = {
           type = "app";
           program = "${luksTest}";

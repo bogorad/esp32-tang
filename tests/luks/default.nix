@@ -9,6 +9,7 @@ let
   lockedNixpkgs = lock.nodes.${lock.nodes.${lock.root}.inputs.nixpkgs}.locked;
   source = if nixpkgs == null then (builtins.fetchTree lockedNixpkgs).outPath else nixpkgs.outPath;
   pkgs = import source { inherit system; };
+  mbedtls4 = import ../nix/mbedtls4.nix { inherit pkgs; };
 
   vm = module: import (source + "/nixos/lib/eval-config.nix") {
     inherit system pkgs;
@@ -92,7 +93,7 @@ in
       paths = with pkgs; [ clevis cmake curl firecracker gcc gnumake jose jq socat ];
       pathsToLink = [ "/bin" ];
     };
-    mbedtls = pkgs.lib.getDev pkgs.mbedtls;
+    mbedtls = pkgs.lib.getDev mbedtls4;
   };
   vm = pkgs.linkFarm "luks-test-vm" {
     client = clientSystem;

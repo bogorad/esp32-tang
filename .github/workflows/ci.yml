@@ -16,12 +16,11 @@ defaults:
     shell: bash {0}
 
 env:
-  # This nixpkgs revision provides mbedTLS 3.6.7.
   NIXPKGS: github:NixOS/nixpkgs/379dd002b492fa9f22837b9b251d9257d78f02b9
   ESPHOME_PINNED_IMAGE: ghcr.io/esphome/esphome@sha256:9eaa10a0d3995ed5b2d5e019118e2ad6628d3c4e433c827092a3133ccfc8c2ea # 2026.12.1
 
 jobs:
-  host-tests-mbedtls3:
+  host-tests-mbedtls4:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -33,29 +32,6 @@ jobs:
         run: |
           nix registry add nixpkgs "$NIXPKGS" || exit 1
           bash tests/run.sh
-
-  host-tests-mbedtls4:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      MBEDTLS_VERSION: '4.1.1'
-    steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          persist-credentials: false
-      - uses: cachix/install-nix-action@19effe9fe722874e6d46dd7182e4b8b7a43c4a99 # v31.10.0
-      - uses: actions/cache@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-        id: mbedtls
-        with:
-          path: ${{ runner.temp }}/mbedtls-${{ env.MBEDTLS_VERSION }}
-          key: mbedtls-${{ env.MBEDTLS_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/ci/build-mbedtls4.sh') }}
-      - name: Build mbedTLS
-        if: steps.mbedtls.outputs.cache-hit != 'true'
-        run: bash tests/ci/build-mbedtls4.sh "$MBEDTLS_VERSION" "$RUNNER_TEMP/mbedtls-$MBEDTLS_VERSION"
-      - name: Run host tests
-        run: |
-          nix registry add nixpkgs "$NIXPKGS" || exit 1
-          MBEDTLS_PREFIX="$RUNNER_TEMP/mbedtls-$MBEDTLS_VERSION" bash tests/run.sh
 
   luks-boot:
     runs-on: ubuntu-latest
