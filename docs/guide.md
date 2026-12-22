@@ -62,8 +62,10 @@ A thief who gets both, and a network where the server answers, can unlock.
   the Tang server. Every Tang path returns `503`. Only the device log shows why.
 - The exchange key is in flash, encrypted with a key made from
   the provisioning password (PBKDF2-HMAC-SHA256, random salt). Flash extraction
-  allows an offline guess of the password, so use a long random password and
-  enable flash encryption if extraction is in scope.
+  allows an offline guess of the password, so use a long random password. If
+  extraction is in scope, also enable NVS encryption: ESP32 flash encryption
+  alone does not cover the NVS partition that holds the keys. See
+  [Activation and storage](../README.md#activation-and-storage).
 - After provisioning, omit `initial_password` to reduce password exposure in
   device flash. The previous image can stay in the other OTA app slot, and
   the password stays in `secrets.yaml` and the ESPHome build folder on the
@@ -245,7 +247,7 @@ make test-esphome   # ESPHome config validation (needs esphome)
 | `404` on `/adv/<thp>` | The thumbprint is not a key of this server (wrong or rotated key). `404` on `/rec/<kid>`: the key id is not active. Re-bind with `clevis luks regen`. |
 | `405` | Wrong HTTP method (for example `GET /deactivate`). |
 | `503` | The core did not start. Read the device log. In password mode, provision a blank device with a password build. If the stored record fails validation, see `reset_token` in the README. |
-| `429` | Too many wrong passwords. Wait for the back-off (at most 5 min). |
+| `429` | Too many wrong passwords. Wait for the back-off (at most 5 min). `Retry-After` gives the seconds left. |
 | Trailing slash or `//adv` fails | Fixed. Paths are normalized before routing. Update the firmware. |
 | POST works with Clevis but not with `curl -d` | ESPHome consumes form-encoded bodies. Send `Content-Type: application/json`. |
 | ESPHome before 2026.8 | The component reads the POST body from the socket when ESPHome never calls `handleBody()`. Works, but 2026.8 or later is better. |

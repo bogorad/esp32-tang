@@ -77,6 +77,8 @@ class TangServerCore {
                        KeyPair *exchange);
   bool verify_password(const std::string &password);
   void note_password_failure_locked();
+  // Fills *response with a 429 while the back-off runs. mutex_ must be held.
+  bool backoff_active_locked(TangResponse *response);
   void deactivate_locked();
 
   void tick();

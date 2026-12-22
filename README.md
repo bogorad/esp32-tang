@@ -53,6 +53,8 @@ Modes and protocol:
 - **Tang endpoints bypass `web_server` auth** (ESPHome 2026.3.0 or later), so
   Clevis can unlock when `web_server: auth:` is set. See
   [Authentication and `web_server`](#authentication-and-web_server).
+- **Response headers**: `/adv` is sent as `application/jose+json`, like tangd.
+  A `429` carries `Retry-After`.
 - **`signing_thumbprint` text sensor** (diagnostic): the SHA-256 thumbprint of
   the signing key, for Clevis bindings. Works in both modes.
 
@@ -66,6 +68,9 @@ Security:
 - **Password-mode hardening**: no `GET /deactivate`, password check before
   any change, PBKDF2 with a random salt, back-off on wrong passwords, a
   versioned record, no silent re-init of a bad record, and `reset_token`.
+- **Corrected flash encryption advice for password mode**: the stored keys are
+  in NVS, and ESP32 flash encryption alone does not cover NVS. NVS encryption
+  is also necessary. See [Activation and storage](#activation-and-storage).
 - **Thread safety**: one mutex in the core; ESPHome events go through a queue.
 - **Example and secrets hygiene**: `secrets.sample.yaml`, no committed secrets.
 
@@ -240,15 +245,22 @@ also remains in `secrets.yaml` and the ESPHome build folder on the build host.
 
 ### Activation and storage
 
-- Flash is not encrypted by ESPHome preferences. Enable flash encryption if
-  flash extraction is in your threat model.
+- The stored record is in the NVS partition. The exchange key in it is
+  encrypted with the password. The admin (signing) key is plain text.
+  **Flash encryption alone does not protect NVS**: ESP-IDF encrypts NVS only
+  with `CONFIG_NVS_ENCRYPTION`. If flash extraction is in your threat model,
+  enable NVS encryption as well. See the ESP-IDF
+  [NVS encryption](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/storage/nvs_encryption.html)
+  guide. This project did not test it. It changes eFuses permanently, so try
+  it on a spare device first.
 - The key is held in RAM after `POST /activate` and erased after
   `key_lifetime` or `POST /deactivate`. Expiry uses a 64-bit monotonic clock.
 - `POST /deactivate` needs the current password. It only erases the key from
   RAM. It does not change the stored record. A wrong password returns 401.
   `GET /deactivate` does not exist (405).
 - Wrong passwords on `/activate` and `/deactivate` back off: 1 s after the
-  first failure, doubling, at most 5 min (`429`). The counter lives in RAM.
+  first failure, doubling, at most 5 min (`429`). The `Retry-After` header
+  gives the seconds left. The counter lives in RAM.
 - The ESPHome web server handles one request at a time. While `/activate` or
   `/deactivate` runs PBKDF2 (7 to 9 s on a classic ESP32, about 3 s on an
   ESP32-C6), `/adv`, `/rec` and the web UI wait. The back-off check runs before

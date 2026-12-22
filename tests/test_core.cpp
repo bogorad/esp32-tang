@@ -158,6 +158,7 @@ TEST(adv_jws_verifies_with_jose) {
                            "/adv/17jvBLzbE5AKcoQ35T6xQWXBaMk"}) {
     const TangResponse r = e.core.handle_request(tt::make_request("GET", path));
     REQUIRE(r.status == 200);
+    CHECK_EQ(r.content_type, std::string("application/jose+json"));
     const std::string jws = files.write(r.body);
     int status = -1;
     const std::string payload = tt::run_command(
@@ -456,16 +457,28 @@ TEST(password_mode_wrong_password_backs_off) {
   REQUIRE(tt::have_tool("jose"));
   Env e;
   REQUIRE(e.core.setup(password_config("right")));
-  CHECK_EQ(activate(e, "wrong").status, 401);
+  const TangResponse first = activate(e, "wrong");
+  CHECK_EQ(first.status, 401);
+  CHECK_EQ(first.retry_after_s, 0u);  // only 429 carries Retry-After
   // Immediately again: back-off, even with the right password.
-  CHECK_EQ(activate(e, "right").status, 429);
+  TangResponse refused = activate(e, "right");
+  CHECK_EQ(refused.status, 429);
+  CHECK_EQ(refused.retry_after_s, 1u);
   e.clock.now += 1001;
   CHECK_EQ(activate(e, "wrong").status, 401);  // second failure: 2 s window
+  CHECK_EQ(activate(e, "right").retry_after_s, 2u);
   e.clock.now += 1500;
-  CHECK_EQ(activate(e, "right").status, 429);
-  e.clock.now += 600;
+  refused = activate(e, "right");  // 500 ms left: rounded up
+  CHECK_EQ(refused.status, 429);
+  CHECK_EQ(refused.retry_after_s, 1u);
+  e.clock.now += 500;  // exactly at the end of the window
   CHECK_EQ(activate(e, "right").status, 200);
   CHECK(e.core.is_active());
+  // /deactivate shares the back-off.
+  CHECK_EQ(deactivate(e, "wrong").status, 401);
+  refused = deactivate(e, "right");
+  CHECK_EQ(refused.status, 429);
+  CHECK_EQ(refused.retry_after_s, 1u);
 }
 
 TEST(deactivate_get_is_removed_and_wrong_password_leaves_storage_unchanged) {

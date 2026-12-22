@@ -262,14 +262,24 @@ std::string http_status(int code) {
 }
 #endif
 
-void send_body(AsyncWebServerRequest *request, int status, const char *content_type, const char *body) {
+void send_body(AsyncWebServerRequest *request, int status, const char *content_type, const char *body,
+               uint32_t retry_after_s = 0) {
+  const std::string retry_after = std::to_string(retry_after_s);
 #ifdef USE_ESP32
   const std::string status_text = http_status(status);
   httpd_resp_set_status(*request, status_text.c_str());
   httpd_resp_set_type(*request, content_type);
+  if (retry_after_s != 0) {
+    // httpd keeps the pointer: retry_after must live until the send below.
+    httpd_resp_set_hdr(*request, "Retry-After", retry_after.c_str());
+  }
   httpd_resp_send(*request, body, HTTPD_RESP_USE_STRLEN);
 #else
-  request->send(status, content_type, body);
+  auto *response = request->beginResponse(status, content_type, body);
+  if (retry_after_s != 0) {
+    response->addHeader("Retry-After", retry_after.c_str());
+  }
+  request->send(response);
 #endif
 }
 
@@ -279,7 +289,8 @@ void send_text(AsyncWebServerRequest *request, int status, const char *body) {
 }
 
 void send_response(AsyncWebServerRequest *request, const TangResponse &response) {
-  send_body(request, response.status, response.content_type.c_str(), response.body.c_str());
+  send_body(request, response.status, response.content_type.c_str(), response.body.c_str(),
+            response.retry_after_s);
 }
 
 #ifdef USE_ESP32

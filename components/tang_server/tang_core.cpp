@@ -990,6 +990,9 @@ TangResponse TangServerCore::handle_adv(const std::string &path) {
   TangResponse response = signed_advertisement_response(
       &rng_, signers, signer_count, signing_pub, exchange_pub);
   tang::secure_zero(signers, sizeof(signers));
+  if (response.status == 200) {
+    response.content_type = "application/jose+json";  // like tangd
+  }
   return response;
 }
 
@@ -1019,6 +1022,18 @@ void TangServerCore::note_password_failure_locked() {
   next_attempt_ms_ = clock_->millis() + delay;
 }
 
+bool TangServerCore::backoff_active_locked(TangResponse *response) {
+  const uint64_t now = clock_->millis();
+  if (now >= next_attempt_ms_) {
+    return false;
+  }
+  *response = fail(429, "Too many failed attempts; retry later");
+  // Round up: a client that waits this long is never too early.
+  response->retry_after_s =
+      static_cast<uint32_t>((next_attempt_ms_ - now + 999) / 1000);
+  return true;
+}
+
 // Check `password` against the stored record. On success, writes the Tang
 // exchange private key to `key_out`. Runs PBKDF2 without holding the mutex so
 // that loop() and other requests are not blocked for the duration.
@@ -1040,8 +1055,9 @@ TangResponse TangServerCore::handle_activate(const TangRequest &request) {
     if (active_) {
       return fail(400, "Already active");
     }
-    if (clock_->millis() < next_attempt_ms_) {
-      return fail(429, "Too many failed attempts; retry later");
+    TangResponse backoff;
+    if (backoff_active_locked(&backoff)) {
+      return backoff;
     }
     record = record_;
     std::memcpy(admin_priv, signing_.priv, sizeof(admin_priv));
@@ -1111,8 +1127,9 @@ TangResponse TangServerCore::handle_deactivate(const TangRequest &request) {
     if (!active_) {
       return fail(400, "Already inactive");
     }
-    if (clock_->millis() < next_attempt_ms_) {
-      return fail(429, "Too many failed attempts; retry later");
+    TangResponse backoff;
+    if (backoff_active_locked(&backoff)) {
+      return backoff;
     }
     record = record_;
     std::memcpy(admin_priv, signing_.priv, sizeof(admin_priv));
