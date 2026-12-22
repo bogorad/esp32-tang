@@ -33,6 +33,7 @@ class SteadyClock : public TangClock {
 class StderrLogger : public TangLogger {
  public:
   void debug(const char *m) override { std::fprintf(stderr, "[shim debug] %s\n", m); }
+  void info(const char *m) override { std::fprintf(stderr, "[shim info] %s\n", m); }
   void warn(const char *m) override { std::fprintf(stderr, "[shim warn] %s\n", m); }
   void error(const char *m) override { std::fprintf(stderr, "[shim error] %s\n", m); }
 };

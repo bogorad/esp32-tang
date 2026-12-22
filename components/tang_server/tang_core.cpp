@@ -522,10 +522,11 @@ bool is_thumbprint_text(const std::string &s) {
 }  // namespace
 
 TangServerCore::TangServerCore(TangStorage *storage, TangClock *clock,
-                               TangLogger *logger)
+                               TangLogger *logger, TangProgress *progress)
     : storage_(storage),
       clock_(clock),
       logger_(logger),
+      progress_(progress),
       ready_(false),
       unattended_(false),
       active_(false),
@@ -555,6 +556,12 @@ TangResponse TangServerCore::fail_json(int status, const char *error,
   }
   return json_response(status, std::string("{\"error\":\"") + error +
                                    "\",\"message\":\"" + message + "\"}");
+}
+
+void TangServerCore::tick() {
+  if (progress_ != nullptr) {
+    progress_->tick();
+  }
 }
 
 bool TangServerCore::setup(const TangConfig &config) {
@@ -769,8 +776,15 @@ bool TangServerCore::initialize_storage(const char *initial_password,
   KeyPair admin{};
   KeyPair tang_key{};
   TangStoredState state{};
-  bool ok = tang::generate_ec_keypair(&rng_, admin.pub, admin.priv) &&
-            tang::generate_ec_keypair(&rng_, tang_key.pub, tang_key.priv);
+  // This runs in setup(). On an ESP32 the PBKDF2 below takes seconds, so the
+  // adapter gets a tick() between steps (for example to feed a watchdog).
+  const uint64_t keygen_start_ms = clock_->millis();
+  bool ok = tang::generate_ec_keypair(&rng_, admin.pub, admin.priv);
+  tick();
+  ok = ok && tang::generate_ec_keypair(&rng_, tang_key.pub, tang_key.priv);
+  tick();
+  const uint64_t keygen_ms = clock_->millis() - keygen_start_ms;
+  uint64_t pbkdf2_ms = 0;
   tang::TangRandomFunc rng_func = nullptr;
   void *rng_ctx = nullptr;
   if (ok) {
@@ -782,13 +796,17 @@ bool TangServerCore::initialize_storage(const char *initial_password,
     state.record.iterations = tang::kPasswordPbkdf2Iterations;
     std::memcpy(state.admin_private_key, admin.priv,
                 sizeof(state.admin_private_key));
+    const uint64_t pbkdf2_start_ms = clock_->millis();
     ok = tang::encrypt_local_data_gcm(
         state.record.ciphertext, tang_key.priv, sizeof(tang_key.priv),
         initial_password, std::strlen(initial_password), state.record.salt,
         sizeof(state.record.salt), state.record.iterations, state.record.iv,
-        sizeof(state.record.iv), state.record.tag, sizeof(state.record.tag));
+        sizeof(state.record.iv), state.record.tag, sizeof(state.record.tag),
+        progress_);
+    pbkdf2_ms = clock_->millis() - pbkdf2_start_ms;
   }
   if (ok) {
+    tick();
     uint8_t blob[kTangRecordEncodedSize];
     tang_encode_state(state, blob);
     ok = storage_->write_state(blob, sizeof(blob)) &&
@@ -812,7 +830,12 @@ bool TangServerCore::initialize_storage(const char *initial_password,
   tang::secure_zero(&tang_key, sizeof(tang_key));
   tang::secure_zero(&state, sizeof(state));
   if (ok) {
-    logger_->debug("Password mode: new identity created and stored.");
+    const std::string line =
+        "Password mode: new identity created and stored (key generation " +
+        std::to_string(keygen_ms) + " ms, PBKDF2 " +
+        std::to_string(tang::kPasswordPbkdf2Iterations) + " iterations " +
+        std::to_string(pbkdf2_ms) + " ms).";
+    logger_->info(line.c_str());
   }
   return ok;
 }
@@ -1001,11 +1024,12 @@ void TangServerCore::note_password_failure_locked() {
 // that loop() and other requests are not blocked for the duration.
 static bool unlock_record(const TangEncryptedKeyRecord &record,
                           const std::string &password,
-                          uint8_t key_out[tang::kEcPrivateKeySize]) {
+                          uint8_t key_out[tang::kEcPrivateKeySize],
+                          TangProgress *progress) {
   return tang::decrypt_local_data_gcm(
       key_out, record.ciphertext, sizeof(record.ciphertext), password.c_str(),
       password.size(), record.salt, sizeof(record.salt), record.iterations,
-      record.iv, sizeof(record.iv), record.tag, sizeof(record.tag));
+      record.iv, sizeof(record.iv), record.tag, sizeof(record.tag), progress);
 }
 
 TangResponse TangServerCore::handle_activate(const TangRequest &request) {
@@ -1041,8 +1065,10 @@ TangResponse TangServerCore::handle_activate(const TangRequest &request) {
 
   uint8_t key[tang::kEcPrivateKeySize];
   uint8_t pub[tang::kEcPublicKeySize];
-  const bool ok = unlock_record(record, password, key) &&
+  const uint64_t unlock_start_ms = clock_->millis();
+  const bool ok = unlock_record(record, password, key, progress_) &&
                   tang::compute_ec_public_key(&rng_, key, pub);
+  const uint64_t unlock_ms = clock_->millis() - unlock_start_ms;
   password.assign(password.size(), '\0');
   password.clear();
 
@@ -1067,7 +1093,10 @@ TangResponse TangServerCore::handle_activate(const TangRequest &request) {
   tang::secure_zero(key, sizeof(key));
 
   if (logger_ != nullptr) {
-    logger_->debug("Server activated.");
+    const std::string line =
+        "Server activated (password check " + std::to_string(unlock_ms) +
+        " ms).";
+    logger_->debug(line.c_str());
   }
   return text_response(200, "Server activated successfully");
 }
@@ -1106,7 +1135,7 @@ TangResponse TangServerCore::handle_deactivate(const TangRequest &request) {
   }
 
   uint8_t key[tang::kEcPrivateKeySize];
-  const bool ok = unlock_record(record, password, key);
+  const bool ok = unlock_record(record, password, key, progress_);
   tang::secure_zero(key, sizeof(key));
   password.assign(password.size(), '\0');
   password.clear();

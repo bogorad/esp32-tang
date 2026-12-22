@@ -56,6 +56,9 @@ In unattended mode `/pub`, `/activate` and `/deactivate` do not exist (404).
 - `tang_body_buffer.*` holds the POST body reassembly logic as plain C++ so the
   ESPHome adapter and the host tests use the same code.
 - The core guards its state with one mutex. Slow work (PBKDF2) runs outside it.
+  Slow steps call `TangProgress::tick()` (after each key generation, every 500
+  PBKDF2 iterations, and before the record write), so the adapter can feed a
+  watchdog or yield.
   The ESPHome adapter queues events from the HTTP task and calls sensor and
   automation code on the main loop.
 - Host tests live in `tests/` and build the core without the ESPHome adapter.

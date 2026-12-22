@@ -11,6 +11,8 @@
 #include <mbedtls/entropy.h>
 #endif
 
+#include "tang_platform.h"
+
 namespace tang {
 
 constexpr size_t kEcPrivateKeySize = 32;
@@ -97,9 +99,13 @@ bool hkdf_sha256_extract(const uint8_t *salt, size_t salt_len,
 bool hkdf_sha256_expand(const uint8_t prk[kSha256DigestSize],
                         const uint8_t *info, size_t info_len, uint8_t *okm,
                         size_t okm_len);
+// PBKDF2 calls progress->tick() (if not null) every kPbkdf2TickIterations
+// iterations.
+constexpr uint32_t kPbkdf2TickIterations = 500;
 bool pbkdf2_hmac_sha256(const uint8_t *password, size_t password_len,
                         const uint8_t *salt, size_t salt_len,
-                        uint32_t iterations, uint8_t *out, size_t out_len);
+                        uint32_t iterations, uint8_t *out, size_t out_len,
+                        TangProgress *progress = nullptr);
 
 // Seed-derived keys (unattended mode).
 //
@@ -128,28 +134,31 @@ bool derive_p256_private_key(const uint8_t *seed, size_t seed_len,
 
 // Password mode: PBKDF2-HMAC-SHA256 with a random per-record salt.
 constexpr size_t kPasswordSaltSize = 16;
-// Chosen for an ESP32: 20000 iterations is about 40000 SHA-256 compressions,
-// which is roughly 0.3 to 1 s on a 240 MHz ESP32 (estimate, not measured on
-// hardware). It slows offline guessing against a flash dump; it does not make
-// a weak password strong.
+// 20000 iterations. Each iteration is one full HMAC operation. Measured on a
+// classic ESP32 at 240 MHz (M5Stack Atom, ESPHome 2026.12.2, ESP-IDF 6.1.1,
+// PSA): about 6 to 9 s per derivation, so the first boot and every
+// /activate and /deactivate take that long. It slows offline guessing against
+// a flash dump; it does not make a weak password strong.
 constexpr uint32_t kPasswordPbkdf2Iterations = 20000;
 
 bool derive_key_from_password(uint8_t *output_key, size_t key_len,
                               const char *password, size_t password_len,
                               const uint8_t *salt, size_t salt_len,
-                              uint32_t iterations);
+                              uint32_t iterations,
+                              TangProgress *progress = nullptr);
 bool generate_random_gcm_iv(TangRngContext *rng, uint8_t iv[kGcmIvSize]);
 bool encrypt_local_data_gcm(uint8_t *ciphertext, const uint8_t *plaintext,
                             size_t data_len, const char *password,
                             size_t password_len, const uint8_t *salt,
                             size_t salt_len, uint32_t iterations,
                             const uint8_t *iv, size_t iv_len, uint8_t *tag,
-                            size_t tag_len);
+                            size_t tag_len, TangProgress *progress = nullptr);
 bool decrypt_local_data_gcm(uint8_t *plaintext, const uint8_t *ciphertext,
                             size_t data_len, const char *password,
                             size_t password_len, const uint8_t *salt,
                             size_t salt_len, uint32_t iterations,
                             const uint8_t *iv, size_t iv_len,
-                            const uint8_t *tag, size_t tag_len);
+                            const uint8_t *tag, size_t tag_len,
+                            TangProgress *progress = nullptr);
 
 }  // namespace tang

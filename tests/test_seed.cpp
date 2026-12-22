@@ -49,6 +49,18 @@ TEST(pbkdf2_known_answers) {
   CHECK_EQ(run(4096), std::string("c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"));
 }
 
+TEST(pbkdf2_progress_ticks_and_result_is_unchanged) {
+  const uint8_t pw[] = {'p', 'a', 's', 's', 'w', 'o', 'r', 'd'};
+  const uint8_t salt[] = {'s', 'a', 'l', 't'};
+  uint8_t out[32];
+  tt::CountingProgress progress;
+  REQUIRE(tang::pbkdf2_hmac_sha256(pw, sizeof(pw), salt, sizeof(salt), 4096,
+                                   out, sizeof(out), &progress));
+  CHECK_EQ(tt::hex_encode(out, 32),
+           std::string("c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"));
+  CHECK_EQ(progress.ticks, 8);  // after iterations 500, 1000, ..., 4000
+}
+
 // Pinned values: cross-checked with the independent Go reference in
 // tests/ref/derive.go. A change here means every deployed identity changes.
 TEST(seed_derivation_known_answer) {
