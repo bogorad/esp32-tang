@@ -40,6 +40,12 @@ Modes and protocol:
   writes.
 - **Password mode can omit `initial_password` after provisioning** (PR #2 by
   `@cherjr`). See [Provisioning and runtime images](#provisioning-and-runtime-images).
+- **No watchdog reset on the first boot in password mode** (PR #3 by
+  `@cherjr`). On a classic ESP32 the first key setup can take longer than the
+  5 s task watchdog, and the device then restarted before it stored a key. The
+  component now feeds the watchdog during setup, and lets the main loop run
+  during `/activate` and `/deactivate`. `@cherjr` found the cause, wrote the
+  fix and measured it on two classic ESP32 boards.
 - **SHA-1 and SHA-256 key IDs** on `/adv/<thp>` and `/rec/<kid>`. Clevis 17 and
   later use SHA-256.
 - **Request path normalization**: Clevis URLs with a trailing slash and
@@ -98,7 +104,9 @@ ESP32-C6 (M5Stack NanoC6) and classic ESP32 (M5Stack Atom), ESPHome 2026.9.1,
 ESP-IDF framework. On the C6 with Bluetooth proxy and web server the app used
 about 87% of a 1.75 MB app partition. Password mode on two classic ESP32
 boards (M5Stack Atom, ESPHome 2026.12.2): the first boot took 6.4 and 7.9 s,
-and `/activate` and `/deactivate` 7 to 9 s each (see
+and `/activate` and `/deactivate` 7 to 9 s each (measured by `@cherjr`).
+Password mode on one ESP32-C6 (M5Stack NanoC6, ESPHome 2026.12.2): about 3 s
+for each of these steps (see
 [Provisioning and runtime images](#provisioning-and-runtime-images)). Do a
 live Clevis test on your device before you rely on it.
 
@@ -211,9 +219,10 @@ exchange key is encrypted with a key from the password using
 **PBKDF2-HMAC-SHA256, random 16-byte salt, 20000 iterations**. Both keys are
 stored in ESPHome preferences in a versioned record (magic, version, length,
 SHA-256 checksum). On a classic ESP32 at 240 MHz (ESPHome 2026.12.2) the key
-derivation takes about 6 to 9 s: the first boot, and every `/activate` and
-`/deactivate`, take that long. The component feeds the task watchdog during
-the first boot, and `dump_config` shows the setup time.
+derivation takes about 6 to 9 s, and on an ESP32-C6 at 160 MHz about 3 s. The
+first boot, and every `/activate` and `/deactivate`, take that long. The
+component feeds the task watchdog during the first boot, and `dump_config`
+shows the setup time.
 
 The build succeeds without `initial_password`, but a blank device then does
 not start the Tang server. Every Tang path returns `503`. Only the device log
@@ -241,9 +250,9 @@ also remains in `secrets.yaml` and the ESPHome build folder on the build host.
 - Wrong passwords on `/activate` and `/deactivate` back off: 1 s after the
   first failure, doubling, at most 5 min (`429`). The counter lives in RAM.
 - The ESPHome web server handles one request at a time. While `/activate` or
-  `/deactivate` runs PBKDF2 (7 to 9 s on a classic ESP32), `/adv`, `/rec` and
-  the web UI wait. The back-off check runs before PBKDF2, so repeated wrong
-  passwords cannot keep the server busy.
+  `/deactivate` runs PBKDF2 (7 to 9 s on a classic ESP32, about 3 s on an
+  ESP32-C6), `/adv`, `/rec` and the web UI wait. The back-off check runs before
+  PBKDF2, so repeated wrong passwords cannot keep the server busy.
 - A stored record that fails validation (corrupt, other format, older
   firmware) is never replaced. The server logs an error, stays inactive and
   answers `503`. To reset, set both the new `reset_token` and `initial_password`
@@ -385,6 +394,19 @@ Clevis encrypt/decrypt through `tests/tang_shim.cpp` (same seed after restart,
 - Tang reference implementation: https://github.com/latchset/tang
 - ESPHome external components: https://esphome.io/components/external_components/
 - ESPHome web server: https://esphome.io/components/web_server/
+
+## Work of others
+
+- **Felix Buehler** ([@Stunkymonkey](https://github.com/Stunkymonkey)) created
+  this project. This repository is a fork of
+  [Stunkymonkey/esp32-tang](https://github.com/Stunkymonkey/esp32-tang), which
+  has its own ESPHome component and continues separately.
+- **Jan Cherniak** ([@cherjr](https://github.com/cherjr)) made
+  `initial_password` optional after provisioning
+  ([PR #2](https://github.com/bogorad/esp32-tang/pull/2)) and fixed the
+  watchdog reset on the first boot in password mode
+  ([PR #3](https://github.com/bogorad/esp32-tang/pull/3)), with measurements on
+  classic ESP32 boards.
 
 ## License
 
